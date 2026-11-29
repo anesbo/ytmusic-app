@@ -1,6 +1,7 @@
-//! 100% Pure-Rust Backend Bridge (Zero Tauri, Zero WebView2).
-//! Directly reuses all battle-tested modules from `src-tauri/src/` so settings, SQLite DB,
-//! auth cookies, audio engine, DSP, InnerTube API, and downloads share the exact same data!
+//! 100% Pure-Rust Native Backend (Zero Tauri, Zero WebView2).
+//! Powers audio playback, DSP/EQ/ambience, InnerTube API, SQLite DB, stats,
+//! downloads, local library, SponsorBlock, scrobbling, auto-ducking,
+//! single-instance guard, and SDF-rounded GPU artwork textures.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -9,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use egui::ColorImage;
+use egui::{Color32, ColorImage};
 
 use crate::audio::source::AudioCache;
 use crate::audio::{AudioEngine, PlayRequest};
@@ -17,42 +18,44 @@ use crate::auth::AuthManager;
 use crate::binaries::BinaryManager;
 use crate::db::Database;
 use crate::innertube::InnerTubeClient;
-use crate::integrations::{DiscordRpc, SmtcController};
+use crate::integrations::{DiscordRpc, SmtcController, SponsorBlockClient};
 use crate::local_library;
 use crate::logger;
 use crate::models::{
-    AccountInfo, AppSettings, ArtistDetail, AudioDeviceInfo, BinaryStatus, CacheStats,
-    DownloadItem, ExploreResponse, HomeResponse, ListeningStats, LocalPlaylistSummary, LyricsData,
-    PinnedItem, PlaybackSnapshot, PlaylistDetail, RadioStation, SavedSessionState, SearchResponse,
-    ShelfItem, Track, TrackBookmark, WatchPlaylistResponse,
+    AccountInfo, AppSettings, AppUpdateInfo, ArtistDetail, AudioDeviceInfo, BinaryStatus,
+    CacheStats, DownloadItem, ExploreResponse, HomeResponse, ListeningStats, LocalPlaylistSummary,
+    LyricsData, PinnedItem, PlaybackSnapshot, PlaylistDetail, RadioStation, SavedQueueSnapshot,
+    SavedSessionState, SearchResponse, ShelfItem, SponsorSegment, Track,
+    WatchPlaylistResponse,
 };
 use crate::scrobbler::ScrobblerAndTranslate;
+use crate::theme::extract_artwork_palette;
 use crate::ytdlp::YtDlpResolver;
 
-/// Events sent from background Tokio tasks back to the egui UI thread.
 pub enum UiEvent {
     Toast(String),
     HomeLoaded { mood: String, result: Result<HomeResponse, String> },
     ExploreLoaded(Result<ExploreResponse, String>),
-    SearchLoaded { query: String, filter: String, result: Result<SearchResponse, String> },
-    PlaylistLoaded { id: String, result: Result<PlaylistDetail, String> },
-    ArtistLoaded { browse_id: String, result: Result<ArtistDetail, String> },
+    SearchLoaded(Result<SearchResponse, String>),
+    SuggestionsLoaded(Vec<String>),
+    PlaylistLoaded(Result<PlaylistDetail, String>),
+    ArtistLoaded(Result<ArtistDetail, String>),
     LibrariesLoaded { local: Vec<LocalPlaylistSummary>, remote: Vec<ShelfItem> },
-    LikedLoaded(Vec<Track>),
-    HistoryLoaded(Vec<Track>),
     DownloadsLoaded(Vec<DownloadItem>),
     LocalTracksLoaded(Vec<Track>),
     StatsLoaded(Result<ListeningStats, String>),
     LyricsLoaded { video_id: String, result: Result<LyricsData, String> },
+    TranslatedLyrics(Vec<String>),
+    SponsorSegmentsLoaded { video_id: String, segments: Vec<SponsorSegment> },
     WatchLoaded { video_id: String, watch: WatchPlaylistResponse, auto_play: bool },
     TasteQueueReady { label: String, tracks: Vec<Track> },
     AccountUpdated(AccountInfo),
     BinariesLoaded(BinaryStatus),
     CacheStatsLoaded(CacheStats),
-    BookmarksLoaded { video_id: String, items: Vec<TrackBookmark> },
-    ArtworkLoaded { url: String, image: ColorImage },
+    UpdateChecked(Result<AppUpdateInfo, String>),
+    ArtworkLoaded { url: String, rounded: ColorImage, circle: ColorImage, palette: (Color32, Color32, Color32, Color32) },
+    WallpaperLoaded(ColorImage),
     TrackEnded,
-    MediaControl(String),
     WakeMainWindow,
 }
 
@@ -62,7 +65,6 @@ pub enum SingleInstanceGuard {
     Unavailable,
 }
 
-/// Zero-dependency single-instance guard using a loopback socket + `%LOCALAPPDATA%\LiquidYTM\instance.addr`.
 pub fn acquire_single_instance() -> SingleInstanceGuard {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -101,44 +103,86 @@ pub fn acquire_single_instance() -> SingleInstanceGuard {
     SingleInstanceGuard::Unavailable
 }
 
-/// Async LRU Texture Cache for YouTube Music artwork (pure Rust HTTP + image decode -> egui::TextureHandle).
+/// Applies silky anti-aliased SDF rounded-rect or circle alpha mask directly on decoded RGBA pixels!
+fn mask_rounded_image(rgba: &image::RgbaImage, circle: bool) -> ColorImage {
+    let w = rgba.width() as usize;
+    let h = rgba.height() as usize;
+    let wf = w as f32;
+    let hf = h as f32;
+    let rad = if circle { wf.min(hf) * 0.5 } else { wf.min(hf) * 0.11 };
+    let half_w = wf * 0.5;
+    let half_h = hf * 0.5;
+    let bx = half_w - rad;
+    let by = half_h - rad;
+
+    let mut out = Vec::with_capacity(w * h * 4);
+    for (idx, px) in rgba.pixels().enumerate() {
+        let x = (idx % w) as f32 + 0.5 - half_w;
+        let y = (idx / w) as f32 + 0.5 - half_h;
+        let dist = if circle {
+            (x * x + y * y).sqrt() - rad
+        } else {
+            let qx = x.abs() - bx;
+            let qy = y.abs() - by;
+            (qx.max(0.0).hypot(qy.max(0.0))) + qx.max(qy).min(0.0) - rad
+        };
+        let cov = (0.5 - dist).clamp(0.0, 1.0);
+        let a = ((px[3] as f32) * cov).round() as u8;
+        out.push(px[0]);
+        out.push(px[1]);
+        out.push(px[2]);
+        out.push(a);
+    }
+    ColorImage::from_rgba_unmultiplied([w, h], &out)
+}
+
+struct CachedArt {
+    rounded: egui::TextureHandle,
+    circle: egui::TextureHandle,
+    palette: (Color32, Color32, Color32, Color32),
+}
+
+/// Async LRU GPU Texture Cache with anti-aliased SDF rounded & circular variants + adaptive color extraction.
 pub struct ArtworkCache {
-    textures: HashMap<String, egui::TextureHandle>,
+    items: HashMap<String, CachedArt>,
     order: VecDeque<String>,
     in_flight: HashSet<String>,
-    failed: HashSet<String>,
     max_entries: usize,
     http: reqwest::Client,
+    pub wallpaper_tex: Option<egui::TextureHandle>,
+    pub loaded_wallpaper_path: String,
 }
 
 impl ArtworkCache {
     pub fn new() -> Self {
         Self {
-            textures: HashMap::new(),
+            items: HashMap::new(),
             order: VecDeque::new(),
             in_flight: HashSet::new(),
-            failed: HashSet::new(),
             max_entries: 160,
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(12))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
+            wallpaper_tex: None,
+            loaded_wallpaper_path: String::new(),
         }
     }
 
     pub fn get_or_request(
         &mut self,
         url: &str,
+        circle: bool,
         rt: &tokio::runtime::Handle,
         tx: &Sender<UiEvent>,
         egui_ctx: &egui::Context,
     ) -> Option<egui::TextureId> {
         let clean = url.trim();
-        if clean.is_empty() || self.failed.contains(clean) {
+        if clean.is_empty() {
             return None;
         }
-        if let Some(tex) = self.textures.get(clean) {
-            return Some(tex.id());
+        if let Some(entry) = self.items.get(clean) {
+            return Some(if circle { entry.circle.id() } else { entry.rounded.id() });
         }
         if !self.in_flight.contains(clean) {
             self.in_flight.insert(clean.to_string());
@@ -150,18 +194,18 @@ impl ArtworkCache {
                 if let Ok(resp) = http.get(&u).send().await {
                     if let Ok(bytes) = resp.bytes().await {
                         if let Ok(dyn_img) = image::load_from_memory(&bytes) {
-                            // Downscale large thumbnails to 256px max to keep GPU RAM ultra-low!
-                            let resized = if dyn_img.width() > 256 || dyn_img.height() > 256 {
-                                dyn_img.thumbnail(256, 256)
-                            } else {
-                                dyn_img
-                            };
-                            let rgba = resized.to_rgba8();
-                            let size = [rgba.width() as usize, rgba.height() as usize];
-                            let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                            let _ = tx.send(UiEvent::ArtworkLoaded { url: u, image: color_img });
+                            let sq = dyn_img.resize_to_fill(220, 220, image::imageops::FilterType::Triangle);
+                            let rgba = sq.to_rgba8();
+                            let rounded = mask_rounded_image(&rgba, false);
+                            let circle_img = mask_rounded_image(&rgba, true);
+                            let palette = extract_artwork_palette(&rounded);
+                            let _ = tx.send(UiEvent::ArtworkLoaded {
+                                url: u,
+                                rounded,
+                                circle: circle_img,
+                                palette,
+                            });
                             ctx.request_repaint();
-                            return;
                         }
                     }
                 }
@@ -170,20 +214,62 @@ impl ArtworkCache {
         None
     }
 
-    pub fn insert(&mut self, ctx: &egui::Context, url: String, image: ColorImage) {
+    pub fn palette_for(&self, url: &str) -> Option<(Color32, Color32, Color32, Color32)> {
+        self.items.get(url.trim()).map(|e| e.palette)
+    }
+
+    pub fn insert(
+        &mut self,
+        ctx: &egui::Context,
+        url: String,
+        rounded: ColorImage,
+        circle: ColorImage,
+        palette: (Color32, Color32, Color32, Color32),
+    ) {
         self.in_flight.remove(&url);
-        let handle = ctx.load_texture(url.clone(), image, egui::TextureOptions::LINEAR);
-        self.textures.insert(url.clone(), handle);
+        let h_round = ctx.load_texture(format!("r:{url}"), rounded, egui::TextureOptions::LINEAR);
+        let h_circ = ctx.load_texture(format!("c:{url}"), circle, egui::TextureOptions::LINEAR);
+        self.items.insert(
+            url.clone(),
+            CachedArt { rounded: h_round, circle: h_circ, palette },
+        );
         self.order.push_back(url);
         while self.order.len() > self.max_entries {
             if let Some(old) = self.order.pop_front() {
-                self.textures.remove(&old);
+                self.items.remove(&old);
             }
         }
     }
+
+    pub fn ensure_wallpaper(&mut self, path: &str, rt: &tokio::runtime::Handle, tx: &Sender<UiEvent>, ctx: &egui::Context) {
+        if path == self.loaded_wallpaper_path {
+            return;
+        }
+        self.loaded_wallpaper_path = path.to_string();
+        if path.trim().is_empty() {
+            self.wallpaper_tex = None;
+            return;
+        }
+        let p = PathBuf::from(path);
+        let tx = tx.clone();
+        let ctx = ctx.clone();
+        rt.spawn(async move {
+            if let Ok(bytes) = tokio::fs::read(&p).await {
+                if let Ok(img) = image::load_from_memory(&bytes) {
+                    let resized = img.thumbnail(1440, 900);
+                    let rgba = resized.to_rgba8();
+                    let ci = ColorImage::from_rgba_unmultiplied(
+                        [rgba.width() as usize, rgba.height() as usize],
+                        rgba.as_raw(),
+                    );
+                    let _ = tx.send(UiEvent::WallpaperLoaded(ci));
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
 }
 
-/// Core Pure-Rust Backend shared by all native UI views.
 pub struct NativeBackend {
     pub rt: tokio::runtime::Runtime,
     pub db: Arc<Database>,
@@ -195,6 +281,7 @@ pub struct NativeBackend {
     pub audio: Arc<AudioEngine>,
     pub smtc: Arc<SmtcController>,
     pub discord: Arc<DiscordRpc>,
+    pub sponsorblock: Arc<SponsorBlockClient>,
     pub scrobbler: Arc<ScrobblerAndTranslate>,
     pub settings: Arc<RwLock<AppSettings>>,
     pub play_generation: Arc<AtomicU64>,
@@ -233,6 +320,7 @@ impl NativeBackend {
         let audio = Arc::new(AudioEngine::new(initial_settings.audio.clone()));
         let smtc = Arc::new(SmtcController::new_inactive(initial_settings.media_keys_enabled));
         let discord = Arc::new(DiscordRpc::new(initial_settings.discord_rpc_enabled));
+        let sponsorblock = Arc::new(SponsorBlockClient::new()?);
         let scrobbler = Arc::new(ScrobblerAndTranslate::new()?);
 
         let (tx, rx) = mpsc::channel::<UiEvent>();
@@ -248,7 +336,6 @@ impl NativeBackend {
             }
         });
 
-        // Single-instance listener thread: wakes & restores existing native window on second exe click
         if let Some(l) = listener {
             let tx_si = tx.clone();
             let ctx_si = repaint_ctx.clone();
@@ -272,7 +359,7 @@ impl NativeBackend {
             });
         }
 
-        // Background SMTC + Discord RPC sync (zero UI overhead)
+        // Background SMTC + Discord RPC sync
         let audio_sync = audio.clone();
         let smtc_sync = smtc.clone();
         let discord_sync = discord.clone();
@@ -308,6 +395,7 @@ impl NativeBackend {
             audio,
             smtc,
             discord,
+            sponsorblock,
             scrobbler,
             settings: Arc::new(RwLock::new(initial_settings)),
             play_generation: Arc::new(AtomicU64::new(0)),
@@ -366,13 +454,21 @@ impl NativeBackend {
             let _ = backend.db.record_play(&track);
 
             let settings = backend.settings.read().unwrap().clone();
+            if settings.scrobble_enabled {
+                backend.scrobbler.submit_now_playing(&settings, &track).await;
+            }
+            if settings.audio.sponsorblock_enabled && !track.video_id.starts_with("localfile_") {
+                let segs = backend.sponsorblock.get_segments(&track.video_id).await;
+                backend.emit(UiEvent::SponsorSegmentsLoaded {
+                    video_id: track.video_id.clone(),
+                    segments: segs,
+                });
+            }
+
             let ffmpeg_path = backend.binaries.resolve_ffmpeg();
 
-            // 1. Check downloaded / local file
             if let Some(local) = track.local_path.as_ref().map(PathBuf::from).filter(|p| p.is_file()) {
-                if backend.play_generation.load(Ordering::SeqCst) != gen {
-                    return;
-                }
+                if backend.play_generation.load(Ordering::SeqCst) != gen { return; }
                 let ext = local.extension().and_then(|e| e.to_str()).map(|s| s.to_string());
                 let req = PlayRequest {
                     track: track.clone(),
@@ -394,11 +490,8 @@ impl NativeBackend {
                 return;
             }
 
-            // 2. Check local audio cache
             if let Some(cached) = backend.cache.cached_file_for(&track.video_id) {
-                if backend.play_generation.load(Ordering::SeqCst) != gen {
-                    return;
-                }
+                if backend.play_generation.load(Ordering::SeqCst) != gen { return; }
                 let ext = cached.extension().and_then(|e| e.to_str()).map(|s| s.to_string());
                 let req = PlayRequest {
                     track: track.clone(),
@@ -420,7 +513,6 @@ impl NativeBackend {
                 return;
             }
 
-            // 3. Resolve stream via yt-dlp & progressive stream
             let mut crx = cancel_rx.clone();
             match backend
                 .ytdlp
@@ -451,9 +543,7 @@ impl NativeBackend {
                         .await
                     {
                         Ok((file_path, progress)) => {
-                            if backend.play_generation.load(Ordering::SeqCst) != gen {
-                                return;
-                            }
+                            if backend.play_generation.load(Ordering::SeqCst) != gen { return; }
                             let req = PlayRequest {
                                 track: tr,
                                 file_path,
@@ -489,6 +579,21 @@ impl NativeBackend {
         });
     }
 
+    pub fn preload_next(self: &Arc<Self>, video_id: String) {
+        if video_id.starts_with("localfile_") || video_id.starts_with("live_") {
+            return;
+        }
+        if self.cache.cached_file_for(&video_id).is_some() {
+            return;
+        }
+        let b = Arc::clone(self);
+        self.rt.spawn(async move {
+            let quality = b.settings.read().unwrap().audio.streaming_quality.clone();
+            let (_tx, mut rx) = tokio::sync::watch::channel(false);
+            let _ = b.ytdlp.resolve_audio_stream_cancellable(&video_id, &quality, &mut rx).await;
+        });
+    }
+
     pub fn play_live_radio(self: &Arc<Self>, station: RadioStation) {
         let gen = self.play_generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.audio.stop();
@@ -516,7 +621,7 @@ impl NativeBackend {
             let resolved_url = if station.url.contains("youtube.com") || station.url.contains("youtu.be") {
                 let (_ltx, mut lrx) = tokio::sync::watch::channel(false);
                 match backend.ytdlp.resolve_live_stream_url(&station.url, &mut lrx).await {
-                    Ok((u, _codec)) => u,
+                    Ok((u, _)) => u,
                     Err(e) => {
                         backend.audio.set_error(e.to_string());
                         backend.emit(UiEvent::Toast(format!("Radio resolve error: {e}")));
@@ -526,9 +631,7 @@ impl NativeBackend {
             } else {
                 station.url.clone()
             };
-            if backend.play_generation.load(Ordering::SeqCst) != gen {
-                return;
-            }
+            if backend.play_generation.load(Ordering::SeqCst) != gen { return; }
             let req = PlayRequest {
                 track: tr,
                 file_path: PathBuf::new(),
@@ -570,7 +673,16 @@ impl NativeBackend {
         let b = Arc::clone(self);
         self.rt.spawn(async move {
             let res = b.innertube.search(&query, &filter).await.map_err(|e| e.to_string());
-            b.emit(UiEvent::SearchLoaded { query, filter, result: res });
+            b.emit(UiEvent::SearchLoaded(res));
+        });
+    }
+
+    pub fn fetch_suggestions(self: &Arc<Self>, query: String) {
+        let b = Arc::clone(self);
+        self.rt.spawn(async move {
+            if let Ok(list) = b.innertube.get_search_suggestions(&query).await {
+                b.emit(UiEvent::SuggestionsLoaded(list));
+            }
         });
     }
 
@@ -648,7 +760,7 @@ impl NativeBackend {
                     Err(e) => Err(e.to_string()),
                 }
             };
-            b.emit(UiEvent::PlaylistLoaded { id, result: res });
+            b.emit(UiEvent::PlaylistLoaded(res));
         });
     }
 
@@ -656,7 +768,7 @@ impl NativeBackend {
         let b = Arc::clone(self);
         self.rt.spawn(async move {
             let res = b.innertube.get_artist(&browse_id).await.map_err(|e| e.to_string());
-            b.emit(UiEvent::ArtistLoaded { browse_id, result: res });
+            b.emit(UiEvent::ArtistLoaded(res));
         });
     }
 
@@ -689,6 +801,16 @@ impl NativeBackend {
         });
     }
 
+    pub fn translate_lyrics(self: &Arc<Self>, cache_key: String, lines: Vec<String>, target_lang: String) {
+        let b = Arc::clone(self);
+        self.rt.spawn(async move {
+            match b.scrobbler.translate_lines(&cache_key, &lines, &target_lang).await {
+                Ok(out) => b.emit(UiEvent::TranslatedLyrics(out)),
+                Err(e) => b.emit(UiEvent::Toast(format!("Translation failed: {e}"))),
+            }
+        });
+    }
+
     pub fn fetch_watch_playlist(self: &Arc<Self>, video_id: String, auto_play: bool) {
         let b = Arc::clone(self);
         self.rt.spawn(async move {
@@ -706,6 +828,16 @@ impl NativeBackend {
             let _ = b.innertube.rate_song(&track.video_id, &rating).await;
             let msg = if rating == "LIKE" { "Added to Liked Music" } else { "Removed from Liked Music" };
             b.emit(UiEvent::Toast(msg.to_string()));
+        });
+    }
+
+    pub fn subscribe_artist(self: &Arc<Self>, channel_id: String, subscribe: bool) {
+        let b = Arc::clone(self);
+        self.rt.spawn(async move {
+            match b.innertube.set_artist_subscription(&channel_id, subscribe).await {
+                Ok(()) => b.emit(UiEvent::Toast(if subscribe { "Subscribed to artist" } else { "Unsubscribed" }.to_string())),
+                Err(e) => b.emit(UiEvent::Toast(format!("Subscription error: {e}"))),
+            }
         });
     }
 
@@ -754,23 +886,13 @@ impl NativeBackend {
             let mut used = HashSet::new();
             let max_i = want_fav.max(want_disc).max(pool.len()).max(discovery.len());
             for i in 0..max_i {
-                if out.len() >= target {
-                    break;
-                }
+                if out.len() >= target { break; }
                 if discovery_pct >= 50 {
-                    if let Some(t) = discovery.get(i) {
-                        if used.insert(t.video_id.clone()) { out.push(t.clone()); }
-                    }
-                    if let Some(t) = pool.get(i) {
-                        if used.insert(t.video_id.clone()) { out.push(t.clone()); }
-                    }
+                    if let Some(t) = discovery.get(i) { if used.insert(t.video_id.clone()) { out.push(t.clone()); } }
+                    if let Some(t) = pool.get(i) { if used.insert(t.video_id.clone()) { out.push(t.clone()); } }
                 } else {
-                    if let Some(t) = pool.get(i) {
-                        if used.insert(t.video_id.clone()) { out.push(t.clone()); }
-                    }
-                    if let Some(t) = discovery.get(i) {
-                        if used.insert(t.video_id.clone()) { out.push(t.clone()); }
-                    }
+                    if let Some(t) = pool.get(i) { if used.insert(t.video_id.clone()) { out.push(t.clone()); } }
+                    if let Some(t) = discovery.get(i) { if used.insert(t.video_id.clone()) { out.push(t.clone()); } }
                 }
             }
 
@@ -807,7 +929,7 @@ impl NativeBackend {
                 thumbnail: track.thumbnail.clone(),
                 duration_secs: track.duration_secs,
                 status: "downloading".to_string(),
-                progress: 10.0,
+                progress: 12.0,
                 speed: String::new(),
                 eta: String::new(),
                 format: settings.downloads.format.clone(),
@@ -846,13 +968,71 @@ impl NativeBackend {
         });
     }
 
+    pub fn export_ab_clip(self: &Arc<Self>, track: Track, start_ms: u64, end_ms: u64, output_path: PathBuf) {
+        let b = Arc::clone(self);
+        self.rt.spawn(async move {
+            let Some(ffmpeg) = b.binaries.resolve_ffmpeg() else {
+                b.emit(UiEvent::Toast("ffmpeg not found for clip export".to_string()));
+                return;
+            };
+            let src = track
+                .local_path
+                .as_ref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .or_else(|| b.cache.cached_file_for(&track.video_id));
+            let Some(input_path) = src else {
+                b.emit(UiEvent::Toast("Wait a few seconds for the track to finish caching before exporting".to_string()));
+                return;
+            };
+            let settings = b.settings.read().unwrap().audio.clone();
+            let ext = output_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("mp3")
+                .to_lowercase();
+            b.emit(UiEvent::Toast("Exporting A-B clip with active FX...".to_string()));
+            match crate::audio::export_ab_clip(
+                &ffmpeg,
+                &input_path,
+                &output_path,
+                start_ms,
+                end_ms,
+                &ext,
+                settings.playback_speed,
+                settings.preserve_pitch,
+                settings.pitch_semitones,
+                settings.fx.vocal_remover,
+            ) {
+                Ok(saved) => b.emit(UiEvent::Toast(format!("Saved clip: {saved}"))),
+                Err(e) => b.emit(UiEvent::Toast(format!("Clip export failed: {e}"))),
+            }
+        });
+    }
+
+    pub fn update_ytdlp(self: &Arc<Self>) {
+        let b = Arc::clone(self);
+        self.rt.spawn(async move {
+            match b.binaries.update_ytdlp().await {
+                Ok(msg) => {
+                    b.emit(UiEvent::Toast(msg));
+                    b.emit(UiEvent::BinariesLoaded(b.binaries.status().await));
+                }
+                Err(e) => b.emit(UiEvent::Toast(format!("yt-dlp update failed: {e}"))),
+            }
+        });
+    }
+
+    pub fn check_updates(self: &Arc<Self>) {
+        let b = Arc::clone(self);
+        self.rt.spawn(async move {
+            let res = crate::integrations::check_github_update().await.map_err(|e| e.to_string());
+            b.emit(UiEvent::UpdateChecked(res));
+        });
+    }
+
     pub fn load_pinned(&self) -> Vec<PinnedItem> {
-        self.db
-            .load_kv("pinned_items")
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        self.db.load_kv("pinned_items").ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
     pub fn save_pinned(&self, items: &[PinnedItem]) {
@@ -862,11 +1042,7 @@ impl NativeBackend {
     }
 
     pub fn load_session(&self) -> Option<SavedSessionState> {
-        self.db
-            .load_kv("session_state")
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
+        self.db.load_kv("session_state").ok().flatten().and_then(|s| serde_json::from_str(&s).ok())
     }
 
     pub fn save_session(&self, sess: &SavedSessionState) {
@@ -876,18 +1052,17 @@ impl NativeBackend {
     }
 
     pub fn load_custom_radio(&self) -> Vec<RadioStation> {
-        self.db
-            .load_kv("custom_radio_stations")
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        self.db.load_kv("custom_radio_stations").ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
     pub fn save_custom_radio(&self, stations: &[RadioStation]) {
         if let Ok(json) = serde_json::to_string(stations) {
             let _ = self.db.save_kv("custom_radio_stations", &json);
         }
+    }
+
+    pub fn list_saved_queues(&self) -> Vec<SavedQueueSnapshot> {
+        self.db.list_saved_queues().unwrap_or_default()
     }
 }
 
@@ -896,7 +1071,6 @@ fn apply_custom_order(tracks: &mut Vec<Track>, order: &[String]) {
     tracks.sort_by_key(|t| pos.get(t.video_id.as_str()).copied().unwrap_or(usize::MAX));
 }
 
-/// Pure-Rust background watcher for Windows headphones disconnect & auto-ducking (zero Tauri!).
 fn spawn_native_audio_watcher(
     audio: Arc<AudioEngine>,
     tx: Sender<UiEvent>,
@@ -959,9 +1133,7 @@ fn spawn_native_audio_watcher(
         while !shutdown.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(900));
             let (auto_pause, auto_resume) = audio.device_watch_config();
-            if !auto_pause && !auto_resume {
-                continue;
-            }
+            if !auto_pause && !auto_resume { continue; }
             let cur_id = get_default_id();
             if cur_id != last_id {
                 if auto_pause && audio.is_actively_playing() {

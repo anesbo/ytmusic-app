@@ -1,27 +1,27 @@
 [package]
 name = "liquid-ytm"
-version = "0.1.0"
-description = "Lightweight audiophile YouTube Music desktop client in Rust with Liquid Glass UI"
+version = "0.2.0"
+description = "100% Pure-Rust Native GPU Audiophile YouTube Music Client (Zero WebView2)"
 authors = ["anesbo"]
 edition = "2021"
 
-[lib]
-name = "liquid_ytm_lib"
-crate-type = ["rlib"]
-
-[build-dependencies]
-tauri-build = { version = "2", features = [] }
+[[bin]]
+name = "liquid-ytm"
+path = "src/main.rs"
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-global-shortcut = "2"
-window-vibrancy = "0.8"
+# 100% Pure-Rust GPU GUI (Zero Edge WebView2, Zero JS, Zero HTML/CSS)
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.31"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rfd = "0.15"
 souvlaki = "0.8"
 
+# Core Async, API, Database & Storage
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+base64 = "0.22"
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "stream"] }
 rusqlite = { version = "0.35", features = ["bundled"] }
@@ -41,11 +41,7 @@ biquad = "0.4"
 ringbuf = "0.4"
 lofty = "0.22"
 
-[features]
-default = []
-custom-protocol = ["tauri/custom-protocol"]
-
-# Keep audio codecs and DSP fast (opt-level = 3) even in dev builds so Opus/AAC/EQ never stutter!
+# Keep audio codecs, DSP, and image decoding fast even in dev builds
 [profile.dev.package.symphonia-opus]
 opt-level = 3
 [profile.dev.package.symphonia-codec-aac]
@@ -63,6 +59,8 @@ opt-level = 3
 [profile.dev.package.symphonia-bundle-flac]
 opt-level = 3
 [profile.dev.package.biquad]
+opt-level = 3
+[profile.dev.package.image]
 opt-level = 3
 
 [profile.release]
