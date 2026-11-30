@@ -16,7 +16,7 @@ use crate::models::{
 use crate::theme::{blend_color, glass_panel_frame, paint_app_loader, with_alpha, Palette};
 use crate::widgets::{
     horizontal_carousel, media_card, page_loader_center, paint_artwork, pill_button, sleek_slider,
-    track_row, truncate_chars, TrackRowAction,
+    styled_search_input, track_row, truncate_chars, TrackRowAction,
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -378,14 +378,17 @@ pub fn show_home_view(
 
     // Fixed Bottom-Right "Play My Taste" FAB + Vibe Mixer (Order::Middle -> ALWAYS BELOW PlayerBar Popovers!)
     let screen = vctx.egui_ctx.screen_rect();
-    let fab_pos = Pos2::new((screen.right() - 224.0).max(20.0), (screen.bottom() - 148.0).max(80.0));
-    egui::Area::new(Id::new("home_taste_fab"))
+    let mut just_opened_vibe = false;
+    let fab_anchor = Pos2::new((screen.right() - 20.0).max(200.0), (screen.bottom() - 108.0).max(100.0));
+    let fab_area = egui::Area::new(Id::new("home_taste_fab"))
         .order(egui::Order::Middle)
-        .fixed_pos(fab_pos)
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(fab_anchor)
         .show(vctx.egui_ctx, |ui| {
             ui.horizontal(|ui| {
                 if pill_button(ui, Some(Icon::Sliders), "", *vibe_open, vctx.pal).on_hover_text("Vibe Mixer").clicked() {
                     *vibe_open = !*vibe_open;
+                    if *vibe_open { just_opened_vibe = true; }
                 }
                 let lbl = if taste_idx < 0 {
                     "Play My Taste".to_string()
@@ -408,28 +411,30 @@ pub fn show_home_view(
                 }
             });
         });
+    let fab_rect = fab_area.response.rect;
 
     if *vibe_open {
-        let mix_pos = Pos2::new((screen.right() - 332.0).max(20.0), (screen.bottom() - 375.0).max(80.0));
-        egui::Area::new(Id::new("home_vibe_mixer"))
+        let mix_anchor = Pos2::new((screen.right() - 20.0).max(320.0), (fab_rect.top() - 10.0).max(160.0));
+        let mix_area = egui::Area::new(Id::new("home_vibe_mixer"))
             .order(egui::Order::Middle)
-            .fixed_pos(mix_pos)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .fixed_pos(mix_anchor)
             .show(vctx.egui_ctx, |ui| {
                 glass_panel_frame(vctx.pal, 14)
-                    .fill(blend_color(vctx.pal.surface, Color32::BLACK, 0.06))
+                    .fill(vctx.pal.surface)
                     .stroke(Stroke::new(1.0_f32, vctx.pal.border_strong))
-                    .inner_margin(egui::Margin::same(14))
+                    .inner_margin(egui::Margin::same(16))
                     .show(ui, |ui| {
-                        ui.set_width(292.0);
+                        ui.set_width(304.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Vibe Mixer").size(14.0).strong());
+                            ui.label(RichText::new("Vibe Mixer").size(14.5).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_button(ui, Icon::Close, 22.0, false, vctx.pal.accent, vctx.pal.text_muted, hov_bg, "Close").clicked() {
+                                if icon_button(ui, Icon::Close, 24.0, false, vctx.pal.accent, vctx.pal.text_muted, hov_bg, "Close").clicked() {
                                     *vibe_open = false;
                                 }
                             });
                         });
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
                             for (id, label, _) in TASTE_VIBES {
                                 if pill_button(ui, None, label, *vibe_id == *id, vctx.pal).clicked() {
@@ -437,13 +442,13 @@ pub fn show_home_view(
                                 }
                             }
                         });
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(format!("Favorites {}%  /  Discovery {}%", 100 - *discovery_pct, *discovery_pct)).size(11.5).color(vctx.pal.text_muted));
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(format!("Favorites {}%  /  Discovery {}%", 100 - *discovery_pct, *discovery_pct)).size(12.0).color(vctx.pal.text_muted));
                         let mut d = *discovery_pct as f32;
-                        if sleek_slider(ui, &mut d, 0.0..=100.0, 264.0, vctx.pal) {
+                        if sleek_slider(ui, &mut d, 0.0..=100.0, 272.0, vctx.pal) {
                             *discovery_pct = d.round() as u32;
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         if pill_button(ui, Some(Icon::Play), "Build & Play Vibe Queue", true, vctx.pal).clicked() {
                             if let Some((id, label, q)) = TASTE_VIBES.iter().find(|v| v.0 == vibe_id.as_str()).or(TASTE_VIBES.first()) {
                                 *vibe_open = false;
@@ -452,6 +457,14 @@ pub fn show_home_view(
                         }
                     });
             });
+        // Click outside to close Vibe Mixer
+        if !just_opened_vibe && vctx.egui_ctx.input(|i| i.pointer.any_pressed()) {
+            if let Some(pos) = vctx.egui_ctx.input(|i| i.pointer.interact_pos()) {
+                if !mix_area.response.rect.contains(pos) && !fab_rect.contains(pos) {
+                    *vibe_open = false;
+                }
+            }
+        }
     }
 }
 
@@ -671,14 +684,43 @@ pub fn show_playlist_view(
                             vctx.actions.push(ViewAction::PlayTrack(first.clone(), Some(pl.tracks.clone())));
                         }
                     }
-                    if pill_button(ui, Some(Icon::Shuffle), "Shuffle", false, vctx.pal).clicked() && !pl.tracks.is_empty() {
-                        let mut shuf = pl.tracks.clone();
-                        let seed = chrono::Utc::now().timestamp_millis().unsigned_abs() as usize;
-                        for i in (1..shuf.len()).rev() {
-                            let j = (seed.wrapping_mul(i + 31)) % (i + 1);
-                            shuf.swap(i, j);
+                    if pill_button(ui, Some(Icon::Shuffle), "Smart Shuffle", false, vctx.pal).clicked() && !pl.tracks.is_empty() {
+                        // Artist-spread smart shuffle so the same artist doesn't play back-to-back
+                        let mut by_artist: std::collections::HashMap<String, Vec<Track>> = std::collections::HashMap::new();
+                        for t in &pl.tracks {
+                            by_artist.entry(t.artist.to_lowercase()).or_default().push(t.clone());
                         }
-                        vctx.actions.push(ViewAction::PlayTrack(shuf[0].clone(), Some(shuf)));
+                        let mut groups: Vec<Vec<Track>> = by_artist.into_values().collect();
+                        let seed = chrono::Utc::now().timestamp_millis().unsigned_abs() as usize;
+                        for g in &mut groups {
+                            for i in (1..g.len()).rev() {
+                                let j = (seed.wrapping_mul(i + 19)) % (i + 1);
+                                g.swap(i, j);
+                            }
+                        }
+                        groups.sort_by(|a, b| b.len().cmp(&a.len()));
+                        let mut spread = Vec::with_capacity(pl.tracks.len());
+                        while groups.iter().any(|g| !g.is_empty()) {
+                            for g in &mut groups {
+                                if let Some(tr) = g.pop() {
+                                    spread.push(tr);
+                                }
+                            }
+                        }
+                        if !spread.is_empty() {
+                            vctx.actions.push(ViewAction::PlayTrack(spread[0].clone(), Some(spread)));
+                        }
+                    }
+                    if pl.is_local && !pl.id.starts_with("smart_") && pill_button(ui, Some(Icon::Trash), "Deduplicate", false, vctx.pal).clicked() {
+                        let mut seen = std::collections::HashSet::new();
+                        let deduped: Vec<Track> = pl.tracks.iter().filter(|t| seen.insert(t.video_id.clone())).cloned().collect();
+                        if deduped.len() < pl.tracks.len() {
+                            let removed = pl.tracks.len() - deduped.len();
+                            vctx.actions.push(ViewAction::ReorderPlaylist { id: pl.id.clone(), tracks: deduped });
+                            vctx.actions.push(ViewAction::Toast(format!("Removed {removed} duplicate track(s)")));
+                        } else {
+                            vctx.actions.push(ViewAction::Toast("No duplicates found in this playlist".to_string()));
+                        }
                     }
                     if pill_button(ui, Some(Icon::MoveTop), if *reorder_mode { "Done Reordering" } else { "Reorder / Top #1" }, *reorder_mode, vctx.pal).clicked() {
                         *reorder_mode = !*reorder_mode;
@@ -702,19 +744,19 @@ pub fn show_playlist_view(
         });
     });
 
-    ui.add_space(12.0);
-    // Filter & Sort bar
-    ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(filter_text).hint_text("Filter tracks in playlist...").desired_width(220.0));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for (i, lbl) in [(0usize, "Custom"), (1, "Title A-Z"), (2, "Artist"), (3, "Duration")] {
-                if pill_button(ui, None, lbl, *sort_key == i, vctx.pal).clicked() {
-                    *sort_key = i;
-                }
+    ui.add_space(14.0);
+    // Spacious Playlist Search & Sort Bar
+    let search_w = (ui.available_width() * 0.42).clamp(260.0, 420.0);
+    ui.horizontal_wrapped(|ui| {
+        styled_search_input(ui, filter_text, "Search songs or artists in this playlist...", search_w, vctx.pal);
+        ui.add_space(10.0);
+        for (i, lbl) in [(0usize, "Custom"), (1, "Title A-Z"), (2, "Artist"), (3, "Duration")] {
+            if pill_button(ui, None, lbl, *sort_key == i, vctx.pal).clicked() {
+                *sort_key = i;
             }
-        });
+        }
     });
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 
     let q = filter_text.trim().to_lowercase();
     let mut visible: Vec<(usize, &Track)> = pl
@@ -832,6 +874,10 @@ pub fn show_stats_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, stats: Option<&Liste
         return;
     };
 
+    let tab_id = Id::new("stats_sub_tab");
+    let mut sub_tab = ui.ctx().data_mut(|d| d.get_temp::<usize>(tab_id).unwrap_or(0));
+
+    // Clean Header Row
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new("LOCAL WRAPPED & ANALYTICS").size(10.5).color(vctx.pal.text_muted));
@@ -841,27 +887,54 @@ pub fn show_stats_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, stats: Option<&Liste
             if pill_button(ui, Some(Icon::Refresh), "Refresh", false, vctx.pal).clicked() {
                 vctx.actions.push(ViewAction::RefreshStats);
             }
-            pill_button(ui, Some(Icon::Sparkles), &st.listening_persona, true, vctx.pal);
         });
     });
     ui.add_space(12.0);
 
-    // Persona Banner
+    // Aligned Segmented Sub-Tabs
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (i, (ic, lbl)) in [
+            (Icon::BarChart, "Overview"),
+            (Icon::ListMusic, "Top Tracks"),
+            (Icon::User, "Top Artists"),
+            (Icon::Disc, "Top Albums"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if pill_button(ui, Some(*ic), lbl, sub_tab == i, vctx.pal).clicked() {
+                sub_tab = i;
+                ui.ctx().data_mut(|d| d.insert_temp(tab_id, sub_tab));
+            }
+        }
+    });
+    ui.add_space(16.0);
+
+    // Persona Hero Banner (strictly padded, clean typography)
     egui::Frame::NONE
-        .fill(blend_color(vctx.pal.panel_glass, vctx.pal.accent, 0.16))
-        .stroke(Stroke::new(1.0_f32, with_alpha(vctx.pal.accent, 95)))
+        .fill(blend_color(vctx.pal.card, vctx.pal.accent, 0.14))
+        .stroke(Stroke::new(1.0_f32, with_alpha(vctx.pal.accent, 110)))
         .corner_radius(CornerRadius::same(14))
-        .inner_margin(egui::Margin::same(16))
+        .inner_margin(egui::Margin::symmetric(20, 16))
         .show(ui, |ui| {
+            ui.set_width((ui.available_width()).max(300.0));
             ui.horizontal(|ui| {
-                let (ir, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
-                ui.painter().rect_filled(ir, CornerRadius::same(11), vctx.pal.accent_soft);
-                paint_icon(ui.painter(), ir.shrink(9.0), Icon::Award, vctx.pal.accent);
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
+                ui.painter().rect_filled(ir, CornerRadius::same(12), vctx.pal.accent_soft);
+                paint_icon(ui.painter(), ir.shrink(11.0), Icon::Award, vctx.pal.accent);
+                ui.add_space(10.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(format!("{}  •  Peak Listening Hour {:02}:00", st.listening_persona, st.peak_hour)).size(17.0).strong());
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(
+                        RichText::new(format!("{}   •   Peak Listening Hour {:02}:00", st.listening_persona, st.peak_hour))
+                            .size(17.5)
+                            .strong()
+                            .color(vctx.pal.text),
+                    );
                     ui.label(
                         RichText::new(format!(
-                            "Averaging {:.1} plays / active day  •  {}% discovery rate  •  {} liked  •  {} offline  •  Best streak: {}d",
+                            "Avg {:.1} plays/day  •  {}% discovery  •  {} liked  •  {} offline  •  Best streak: {} days",
                             st.avg_plays_per_day, st.discovery_rate_pct, st.liked_count, st.downloaded_count, st.longest_streak_days
                         ))
                         .size(12.5)
@@ -870,84 +943,242 @@ pub fn show_stats_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, stats: Option<&Liste
                 });
             });
         });
-    ui.add_space(14.0);
+    ui.add_space(16.0);
 
-    let hours = st.total_minutes / 60;
-    let mins = st.total_minutes % 60;
-    let kpis = [
-        (Icon::ListMusic, "Total Plays", format!("{}", st.total_plays), format!("{} unique tracks", st.unique_tracks)),
-        (Icon::Clock, "Listening Time", if hours > 0 { format!("{hours}h {mins}m") } else { format!("{mins}m") }, format!("{} minutes", st.total_minutes)),
-        (Icon::User, "Artists Explored", format!("{}", st.unique_artists), st.top_artists.first().map(|a| format!("Top: {}", a.artist)).unwrap_or_default()),
-        (Icon::Flame, "Active Streak", format!("{}d", st.streak_days), format!("Record: {}d", st.longest_streak_days)),
-        (Icon::Compass, "Discovery Rate", format!("{}%", st.discovery_rate_pct), if st.discovery_rate_pct >= 65 { "Explorer".to_string() } else { "Loyalist".to_string() }),
-        (Icon::BarChart, "Daily Pace", format!("{:.1}", st.avg_plays_per_day), "plays / active day".to_string()),
-    ];
-    ui.horizontal_wrapped(|ui| {
-        for (ic, lbl, val, sub) in kpis {
-            glass_panel_frame(vctx.pal, 12).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
-                ui.set_width(154.0);
-                ui.horizontal(|ui| {
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                    paint_icon(ui.painter(), ir, ic, vctx.pal.accent);
-                    ui.label(RichText::new(lbl).size(11.5).color(vctx.pal.text_muted));
-                });
-                ui.label(RichText::new(val).size(22.0).strong());
-                ui.label(RichText::new(truncate_chars(&sub, 20)).size(11.0).color(vctx.pal.text_muted));
-            });
-        }
-    });
-    ui.add_space(14.0);
+    if sub_tab == 0 {
+        // 3x2 Equal-Width Padded KPI Grid (NEVER misaligned, NEVER touching card borders!)
+        let hours = st.total_minutes / 60;
+        let mins = st.total_minutes % 60;
+        let kpis = [
+            (Icon::ListMusic, "Total Plays", format!("{}", st.total_plays), format!("{} unique tracks", st.unique_tracks)),
+            (Icon::Clock, "Listening Time", if hours > 0 { format!("{hours}h {mins}m") } else { format!("{mins}m") }, format!("{} minutes total", st.total_minutes)),
+            (Icon::User, "Artists Explored", format!("{}", st.unique_artists), st.top_artists.first().map(|a| format!("Top: {}", truncate_chars(&a.artist, 18))).unwrap_or_else(|| "Keep listening".to_string())),
+            (Icon::Flame, "Active Streak", format!("{} days", st.streak_days), format!("Best record: {}d", st.longest_streak_days)),
+            (Icon::Compass, "Discovery Rate", format!("{}%", st.discovery_rate_pct), if st.discovery_rate_pct >= 65 { "Explorer profile".to_string() } else { "Loyalist profile".to_string() }),
+            (Icon::BarChart, "Daily Pace", format!("{:.1}", st.avg_plays_per_day), "plays per active day".to_string()),
+        ];
 
-    // 35-Day Heatmap Calendar
-    if !st.heatmap_days.is_empty() {
-        let max_heat = st.heatmap_days.iter().map(|d| d.plays).max().unwrap_or(1).max(1);
-        glass_panel_frame(vctx.pal, 12).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
-            ui.label(RichText::new("35-Day Listening Heatmap").size(15.0).strong());
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(5.0);
-                for day in &st.heatmap_days {
-                    let ratio = if day.plays == 0 { 0.0 } else { (day.plays as f32 / max_heat as f32).max(0.22) };
-                    let col = if day.plays == 0 {
-                        with_alpha(vctx.pal.text_muted, 24)
-                    } else {
-                        blend_color(vctx.pal.card, vctx.pal.accent, ratio)
-                    };
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(36.0, 26.0), Sense::hover());
-                    ui.painter().rect_filled(r, CornerRadius::same(6), col);
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, day.date.get(8..).unwrap_or(""), FontId::proportional(10.0), if day.plays > 0 { Color32::WHITE } else { vctx.pal.text_muted });
-                    resp.on_hover_text(format!("{} ({}): {} plays • {}m", day.label, day.date, day.plays, day.minutes));
+        let gap = 12.0;
+        let avail_w = ui.available_width().max(480.0);
+        let card_w = ((avail_w - gap * 2.0) / 3.0).floor();
+        for row in kpis.chunks(3) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (ic, lbl, val, sub) in row {
+                    egui::Frame::NONE
+                        .fill(vctx.pal.card)
+                        .stroke(Stroke::new(1.0_f32, vctx.pal.border))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(egui::Margin::symmetric(16, 14))
+                        .show(ui, |ui| {
+                            ui.set_width((card_w - 34.0).max(120.0));
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.horizontal(|ui| {
+                                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                    paint_icon(ui.painter(), ir, *ic, vctx.pal.accent);
+                                    ui.label(RichText::new(*lbl).size(12.0).color(vctx.pal.text_muted));
+                                });
+                                ui.label(RichText::new(val).size(24.0).strong().color(vctx.pal.text));
+                                ui.label(RichText::new(sub).size(11.5).color(vctx.pal.text_muted));
+                            });
+                        });
                 }
             });
-        });
-        ui.add_space(14.0);
-    }
+            ui.add_space(gap);
+        }
+        ui.add_space(4.0);
 
-    ui.columns(3, |cols| {
-        draw_bar_chart_card(&mut cols[0], "Last 7 Days", &st.daily_plays.iter().map(|d| (d.day_label.as_str(), d.plays)).collect::<Vec<_>>(), vctx.pal.accent, vctx.pal);
-        draw_bar_chart_card(&mut cols[1], "Day of Week", &st.weekday_plays.iter().map(|d| (d.day_label.as_str(), d.plays)).collect::<Vec<_>>(), Color32::from_rgb(56, 189, 248), vctx.pal);
+        // Clean 5-Week x 7-Day Listening Heatmap Calendar
+        if !st.heatmap_days.is_empty() {
+            let max_heat = st.heatmap_days.iter().map(|d| d.plays).max().unwrap_or(1).max(1);
+            egui::Frame::NONE
+                .fill(vctx.pal.card)
+                .stroke(Stroke::new(1.0_f32, vctx.pal.border))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(egui::Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width((avail_w - 38.0).max(300.0));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("35-Day Activity Heatmap").size(15.5).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new("More").size(11.0).color(vctx.pal.text_muted));
+                            for ratio in [1.0_f32, 0.72, 0.45, 0.22, 0.0] {
+                                let c = if ratio == 0.0 {
+                                    with_alpha(vctx.pal.text_muted, 28)
+                                } else {
+                                    blend_color(vctx.pal.surface, vctx.pal.accent, ratio)
+                                };
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                                ui.painter().rect_filled(r, CornerRadius::same(3), c);
+                            }
+                            ui.label(RichText::new("Less").size(11.0).color(vctx.pal.text_muted));
+                        });
+                    });
+                    ui.add_space(10.0);
+
+                    let cell_gap = 6.0;
+                    let inner_w = ui.available_width();
+                    let cell_w = ((inner_w - cell_gap * 6.0) / 7.0).clamp(32.0, 96.0);
+                    for week in st.heatmap_days.chunks(7) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = cell_gap;
+                            for day in week {
+                                let ratio = if day.plays == 0 { 0.0 } else { (day.plays as f32 / max_heat as f32).max(0.24) };
+                                let col = if day.plays == 0 {
+                                    with_alpha(vctx.pal.text_muted, 24)
+                                } else {
+                                    blend_color(vctx.pal.surface, vctx.pal.accent, ratio)
+                                };
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(cell_w, 30.0), Sense::hover());
+                                let stroke = if resp.hovered() {
+                                    Stroke::new(1.5_f32, Color32::WHITE)
+                                } else {
+                                    Stroke::new(1.0_f32, vctx.pal.border)
+                                };
+                                ui.painter().rect(r, CornerRadius::same(7), col, stroke, egui::StrokeKind::Inside);
+                                let dnum = day.date.get(8..).unwrap_or("");
+                                ui.painter().text(
+                                    r.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    if day.plays > 0 { format!("{dnum} ({})", day.plays) } else { dnum.to_string() },
+                                    FontId::proportional(11.0),
+                                    if day.plays > 0 { Color32::WHITE } else { vctx.pal.text_muted },
+                                );
+                                resp.on_hover_text(format!("{} ({})\n{} plays • {} min", day.label, day.date, day.plays, day.minutes));
+                            }
+                        });
+                        ui.add_space(cell_gap);
+                    }
+                });
+            ui.add_space(16.0);
+        }
+
+        // 3 Spaced GPU Bar Charts (explicit gutters so cards never collide!)
+        let chart_w = ((avail_w - gap * 2.0) / 3.0).floor();
         let hr_pairs: Vec<(String, u64)> = st.hourly_plays.iter().enumerate().map(|(h, &c)| (if h % 6 == 0 { format!("{h}h") } else { String::new() }, c)).collect();
         let hr_refs: Vec<(&str, u64)> = hr_pairs.iter().map(|(l, c)| (l.as_str(), *c)).collect();
-        draw_bar_chart_card(&mut cols[2], "24-Hour Clock", &hr_refs, vctx.pal.accent, vctx.pal);
-    });
-    ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            draw_bar_chart_card(ui, "Last 7 Days", &st.daily_plays.iter().map(|d| (d.day_label.as_str(), d.plays)).collect::<Vec<_>>(), vctx.pal.accent, chart_w, vctx.pal);
+            draw_bar_chart_card(ui, "Day of Week", &st.weekday_plays.iter().map(|d| (d.day_label.as_str(), d.plays)).collect::<Vec<_>>(), Color32::from_rgb(56, 189, 248), chart_w, vctx.pal);
+            draw_bar_chart_card(ui, "24-Hour Clock", &hr_refs, vctx.pal.accent, chart_w, vctx.pal);
+        });
+        ui.add_space(16.0);
 
-    ui.columns(2, |cols| {
-        glass_panel_frame(vctx.pal, 12).inner_margin(egui::Margin::same(14)).show(&mut cols[0], |ui| {
-            ui.label(RichText::new("Top Tracks").size(15.0).strong());
-            ui.add_space(6.0);
-            for (i, item) in st.top_tracks.iter().enumerate() {
-                if ui.add(egui::Button::new(format!("#{} {} — {} ({} plays)", i + 1, truncate_chars(&item.track.title, 22), truncate_chars(&item.track.artist, 14), item.play_count)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE)).clicked() {
+        // Clean Side-by-Side Top 5 Summary Cards
+        let half_w = ((avail_w - gap) / 2.0).floor();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            render_top_tracks_card(ui, vctx, st, half_w, 5);
+            render_top_artists_card(ui, vctx, st, half_w, 5);
+        });
+    } else if sub_tab == 1 {
+        render_top_tracks_card(ui, vctx, st, ui.available_width(), 25);
+    } else if sub_tab == 2 {
+        render_top_artists_card(ui, vctx, st, ui.available_width(), 25);
+    } else {
+        if st.top_albums.is_empty() {
+            ui.label(RichText::new("No album data recorded yet.").color(vctx.pal.text_muted));
+        } else {
+            let vinyl = vctx.vinyl_sleeve;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(14.0);
+                for (i, al) in st.top_albums.iter().enumerate() {
+                    let tex = vctx.tex(&al.thumbnail, false);
+                    if media_card(ui, Id::new(("top_alb", i, &al.album)), &al.album, &format!("{} • {} plays", al.artist, al.play_count), tex, false, vinyl, 174.0, vctx.pal) {
+                        if let Some(id) = &al.album_id {
+                            vctx.actions.push(ViewAction::Navigate(Route::Playlist { id: id.clone(), is_local: false, smart_kind: None }));
+                        } else {
+                            vctx.actions.push(ViewAction::Navigate(Route::Search { query: format!("{} {}", al.album, al.artist), filter: "albums".to_string() }));
+                        }
+                    }
+                }
+            });
+        }
+    }
+    ui.add_space(28.0);
+}
+
+fn render_top_tracks_card(ui: &mut Ui, vctx: &mut ViewCtx<'_>, st: &ListeningStats, width: f32, limit: usize) {
+    let max_plays = st.top_tracks.first().map(|t| t.play_count).unwrap_or(1).max(1);
+    egui::Frame::NONE
+        .fill(vctx.pal.card)
+        .stroke(Stroke::new(1.0_f32, vctx.pal.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            let inner_w = (width - 34.0).max(220.0);
+            ui.set_width(inner_w);
+            ui.label(RichText::new("Top Tracks").size(15.5).strong());
+            ui.add_space(8.0);
+            if st.top_tracks.is_empty() {
+                ui.label(RichText::new("No tracks played yet.").color(vctx.pal.text_muted));
+                return;
+            }
+            for (i, item) in st.top_tracks.iter().take(limit).enumerate() {
+                let tex = vctx.tex(&item.track.thumbnail, false);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(inner_w, 48.0), Sense::click());
+                let pclip = ui.clip_rect();
+                let rp = ui.painter().with_clip_rect(r.intersect(pclip));
+                if resp.hovered() {
+                    rp.rect_filled(r, CornerRadius::same(8), vctx.pal.card_hover);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                rp.text(Pos2::new(r.left() + 14.0, r.center().y), egui::Align2::CENTER_CENTER, format!("#{}", i + 1), FontId::proportional(12.5), if i < 3 { vctx.pal.accent } else { vctx.pal.text_muted });
+                let ar = Rect::from_min_size(Pos2::new(r.left() + 30.0, r.center().y - 18.0), Vec2::splat(36.0));
+                paint_artwork(&rp, ar, tex, false, vctx.pal);
+                let text_left = ar.right() + 10.0;
+                let count_w = 64.0;
+                let tclip = rp.with_clip_rect(Rect::from_min_max(Pos2::new(text_left, r.top()), Pos2::new(r.right() - count_w, r.bottom())).intersect(pclip));
+                tclip.text(Pos2::new(text_left, r.top() + 15.0), egui::Align2::LEFT_CENTER, &item.track.title, FontId::proportional(13.0), vctx.pal.text);
+                tclip.text(Pos2::new(text_left, r.top() + 32.0), egui::Align2::LEFT_CENTER, &item.track.artist, FontId::proportional(11.5), vctx.pal.text_muted);
+                let frac = (item.play_count as f32 / max_plays as f32).clamp(0.08, 1.0);
+                let bar_w = ((r.right() - count_w - text_left).max(40.0)) * frac;
+                rp.rect_filled(Rect::from_min_size(Pos2::new(text_left, r.bottom() - 4.0), Vec2::new(bar_w, 2.5)), CornerRadius::same(2), with_alpha(vctx.pal.accent, 145));
+                rp.text(Pos2::new(r.right() - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{} plays", item.play_count), FontId::proportional(11.5), vctx.pal.text_muted);
+                if resp.clicked() {
                     let list: Vec<Track> = st.top_tracks.iter().map(|x| x.track.clone()).collect();
                     vctx.actions.push(ViewAction::PlayTrack(item.track.clone(), Some(list)));
                 }
             }
         });
-        glass_panel_frame(vctx.pal, 12).inner_margin(egui::Margin::same(14)).show(&mut cols[1], |ui| {
-            ui.label(RichText::new("Top Artists").size(15.0).strong());
-            ui.add_space(6.0);
-            for (i, a) in st.top_artists.iter().enumerate() {
-                if ui.add(egui::Button::new(format!("#{} {} ({} plays • {}m)", i + 1, truncate_chars(&a.artist, 22), a.play_count, a.total_secs / 60)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE)).clicked() {
+}
+
+fn render_top_artists_card(ui: &mut Ui, vctx: &mut ViewCtx<'_>, st: &ListeningStats, width: f32, limit: usize) {
+    let max_plays = st.top_artists.first().map(|a| a.play_count).unwrap_or(1).max(1);
+    egui::Frame::NONE
+        .fill(vctx.pal.card)
+        .stroke(Stroke::new(1.0_f32, vctx.pal.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            let inner_w = (width - 34.0).max(220.0);
+            ui.set_width(inner_w);
+            ui.label(RichText::new("Top Artists").size(15.5).strong());
+            ui.add_space(8.0);
+            if st.top_artists.is_empty() {
+                ui.label(RichText::new("No artists played yet.").color(vctx.pal.text_muted));
+                return;
+            }
+            for (i, a) in st.top_artists.iter().take(limit).enumerate() {
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(inner_w, 48.0), Sense::click());
+                let pclip = ui.clip_rect();
+                let rp = ui.painter().with_clip_rect(r.intersect(pclip));
+                if resp.hovered() {
+                    rp.rect_filled(r, CornerRadius::same(8), vctx.pal.card_hover);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                rp.text(Pos2::new(r.left() + 14.0, r.center().y), egui::Align2::CENTER_CENTER, format!("#{}", i + 1), FontId::proportional(12.5), if i < 3 { vctx.pal.accent } else { vctx.pal.text_muted });
+                let text_left = r.left() + 34.0;
+                let right_w = 104.0;
+                let tclip = rp.with_clip_rect(Rect::from_min_max(Pos2::new(text_left, r.top()), Pos2::new(r.right() - right_w, r.bottom())).intersect(pclip));
+                tclip.text(Pos2::new(text_left, r.top() + 18.0), egui::Align2::LEFT_CENTER, &a.artist, FontId::proportional(13.5), vctx.pal.text);
+                let frac = (a.play_count as f32 / max_plays as f32).clamp(0.08, 1.0);
+                let bar_w = ((r.right() - right_w - text_left).max(40.0)) * frac;
+                rp.rect_filled(Rect::from_min_size(Pos2::new(text_left, r.top() + 34.0), Vec2::new(bar_w, 3.5)), CornerRadius::same(2), vctx.pal.accent);
+                rp.text(Pos2::new(r.right() - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{} plays • {}m", a.play_count, a.total_secs / 60), FontId::proportional(11.5), vctx.pal.text_muted);
+                if resp.clicked() {
                     if let Some(aid) = &a.artist_id {
                         vctx.actions.push(ViewAction::Navigate(Route::Artist { browse_id: aid.clone() }));
                     } else {
@@ -956,47 +1187,47 @@ pub fn show_stats_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, stats: Option<&Liste
                 }
             }
         });
-    });
+}
 
-    if !st.top_albums.is_empty() {
-        ui.add_space(14.0);
-        ui.label(RichText::new("Top Albums").size(16.0).strong());
-        ui.add_space(8.0);
-        let vinyl = vctx.vinyl_sleeve;
-        ui.horizontal_wrapped(|ui| {
-            for (i, al) in st.top_albums.iter().enumerate() {
-                let tex = vctx.tex(&al.thumbnail, false);
-                if media_card(ui, Id::new(("top_alb", i, &al.album)), &al.album, &format!("{} • {} plays", al.artist, al.play_count), tex, false, vinyl, 162.0, vctx.pal) {
-                    if let Some(id) = &al.album_id {
-                        vctx.actions.push(ViewAction::Navigate(Route::Playlist { id: id.clone(), is_local: false, smart_kind: None }));
-                    } else {
-                        vctx.actions.push(ViewAction::Navigate(Route::Search { query: format!("{} {}", al.album, al.artist), filter: "albums".to_string() }));
-                    }
+fn draw_bar_chart_card(ui: &mut Ui, title: &str, data: &[(&str, u64)], bar_col: Color32, card_w: f32, pal: Palette) {
+    egui::Frame::NONE
+        .fill(pal.card)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            let inner_w = (card_w - 34.0).max(160.0);
+            ui.set_width(inner_w);
+            ui.label(RichText::new(title).size(14.5).strong());
+            ui.add_space(10.0);
+            let max_v = data.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, 126.0), Sense::hover());
+            let pclip = ui.clip_rect();
+            let rp = ui.painter().with_clip_rect(rect.intersect(pclip));
+            let n = data.len().max(1);
+            let slot_w = rect.width() / n as f32;
+            let chart_bottom = rect.bottom() - 22.0;
+            rp.hline(rect.left()..=rect.right(), chart_bottom, Stroke::new(1.0_f32, pal.border));
+            for (i, (lbl, v)) in data.iter().enumerate() {
+                let h = if *v == 0 { 3.0 } else { (rect.height() - 32.0) * (*v as f32 / max_v as f32).max(0.08) };
+                let x = rect.left() + i as f32 * slot_w + slot_w * 0.16;
+                let w = (slot_w * 0.68).max(3.5);
+                let br = Rect::from_min_max(Pos2::new(x, chart_bottom - h), Pos2::new(x + w, chart_bottom));
+                let hovered = ui.rect_contains_pointer(Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(x + w, rect.bottom())));
+                let fill = if *v > 0 {
+                    if hovered { blend_color(bar_col, Color32::WHITE, 0.25) } else { bar_col }
+                } else {
+                    with_alpha(pal.text_muted, 35)
+                };
+                rp.rect_filled(br, CornerRadius::same(3), fill);
+                if hovered && *v > 0 {
+                    rp.text(Pos2::new(br.center().x, (br.top() - 9.0).max(rect.top() + 6.0)), egui::Align2::CENTER_CENTER, format!("{v}"), FontId::proportional(10.5), Color32::WHITE);
+                }
+                if !lbl.is_empty() {
+                    rp.text(Pos2::new(x + w * 0.5, rect.bottom() - 8.0), egui::Align2::CENTER_CENTER, lbl, FontId::proportional(10.5), pal.text_muted);
                 }
             }
         });
-    }
-}
-
-fn draw_bar_chart_card(ui: &mut Ui, title: &str, data: &[(&str, u64)], bar_col: Color32, pal: Palette) {
-    glass_panel_frame(pal, 12).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
-        ui.label(RichText::new(title).size(14.5).strong());
-        ui.add_space(8.0);
-        let max_v = data.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 112.0), Sense::hover());
-        let n = data.len().max(1);
-        let slot_w = rect.width() / n as f32;
-        for (i, (lbl, v)) in data.iter().enumerate() {
-            let h = if *v == 0 { 3.0 } else { (rect.height() - 22.0) * (*v as f32 / max_v as f32).max(0.08) };
-            let x = rect.left() + i as f32 * slot_w + slot_w * 0.18;
-            let w = (slot_w * 0.64).max(3.0);
-            let br = Rect::from_min_max(Pos2::new(x, rect.bottom() - 18.0 - h), Pos2::new(x + w, rect.bottom() - 18.0));
-            ui.painter().rect_filled(br, CornerRadius::same(3), if *v > 0 { bar_col } else { with_alpha(pal.text_muted, 35) });
-            if !lbl.is_empty() {
-                ui.painter().text(Pos2::new(x + w * 0.5, rect.bottom() - 7.0), egui::Align2::CENTER_CENTER, lbl, FontId::proportional(10.0), pal.text_muted);
-            }
-        }
-    });
 }
 
 pub fn show_radio_view(

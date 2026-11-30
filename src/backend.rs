@@ -209,6 +209,37 @@ pub fn wake_native_hwnd(hwnd: isize) {
 #[cfg(not(target_os = "windows"))]
 pub fn wake_native_hwnd(_hwnd: isize) {}
 
+#[cfg(target_os = "windows")]
+pub fn apply_win32_window_icon(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn LoadImageW(hinst: isize, name: usize, r#type: u32, cx: i32, cy: i32, fuload: u32) -> isize;
+        fn SendMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+    }
+    unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        // IMAGE_ICON = 1, LR_DEFAULTCOLOR = 0, WM_SETICON = 0x0080, ICON_SMALL = 0, ICON_BIG = 1
+        let small = LoadImageW(hinst, 1, 1, 16, 16, 0);
+        let big = LoadImageW(hinst, 1, 1, 48, 48, 0);
+        if small != 0 {
+            SendMessageW(hwnd, 0x0080, 0, small);
+        }
+        if big != 0 {
+            SendMessageW(hwnd, 0x0080, 1, big);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_win32_window_icon(_hwnd: isize) {}
+
 /// Applies silky anti-aliased SDF rounded-rect or circle alpha mask directly on decoded RGBA pixels!
 fn mask_rounded_image(rgba: &image::RgbaImage, circle: bool) -> ColorImage {
     let w = rgba.width() as usize;

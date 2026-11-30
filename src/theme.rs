@@ -170,35 +170,31 @@ pub fn palette_from_settings(g: &GlassSettings, adaptive: Option<(Color32, Color
         )
     };
 
-    let glass_alpha = if !g.liquid_glass_enabled || g.eco_mode {
-        255
-    } else {
-        ((g.opacity.clamp(0.45, 0.96) * 0.5 + 0.44) * 255.0) as u8
-    };
-    let panel_glass = with_alpha(surface, glass_alpha);
+    // Clean, crisp solid matte studio surfaces (NO muddy fake glass effect!)
+    let panel_glass = surface;
     let card = if is_light {
-        with_alpha(Color32::WHITE, 232)
+        Color32::from_rgb(245, 247, 251)
     } else {
-        with_alpha(blend_color(surface, Color32::WHITE, 0.045), 220)
+        blend_color(surface, Color32::WHITE, 0.045)
     };
     let card_hover = if is_light {
-        Color32::from_rgb(242, 245, 252)
+        Color32::from_rgb(235, 240, 248)
     } else {
-        with_alpha(blend_color(surface, Color32::WHITE, 0.095), 240)
+        blend_color(surface, Color32::WHITE, 0.095)
     };
     let border = if g.border_style == "borderless" {
         Color32::TRANSPARENT
     } else if is_light {
-        Color32::from_rgba_unmultiplied(15, 23, 42, 24)
+        Color32::from_rgba_unmultiplied(15, 23, 42, 22)
     } else if g.border_style == "crisp" {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 52)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 42)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
     };
     let border_strong = if is_light {
         Color32::from_rgba_unmultiplied(15, 23, 42, 46)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 44)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 38)
     };
 
     Palette {
@@ -210,11 +206,11 @@ pub fn palette_from_settings(g: &GlassSettings, adaptive: Option<(Color32, Color
         border,
         border_strong,
         accent,
-        accent_soft: with_alpha(accent, 42),
+        accent_soft: with_alpha(accent, 40),
         text,
         text_muted: muted,
         is_light,
-        radius: (g.border_radius as f32).clamp(6.0, 22.0),
+        radius: (g.border_radius as f32).clamp(0.0, 22.0),
         mesh_c1,
         mesh_c2,
         mesh_c3,
@@ -222,9 +218,9 @@ pub fn palette_from_settings(g: &GlassSettings, adaptive: Option<(Color32, Color
 }
 
 pub fn apply_egui_style(ctx: &egui::Context, pal: Palette, ui_scale: u32) {
-    let style_key = (pal.bg, pal.surface, pal.accent, pal.text, pal.is_light, ui_scale);
+    let style_key = (pal.bg, pal.surface, pal.accent, pal.text, pal.border, pal.is_light, ui_scale);
     let key_id = egui::Id::new("applied_theme_style_key");
-    let same = ctx.data(|d| d.get_temp::<(Color32, Color32, Color32, Color32, bool, u32)>(key_id)) == Some(style_key);
+    let same = ctx.data(|d| d.get_temp::<(Color32, Color32, Color32, Color32, Color32, bool, u32)>(key_id)) == Some(style_key);
     if same {
         return;
     }
@@ -285,68 +281,28 @@ pub fn apply_egui_style(ctx: &egui::Context, pal: Palette, ui_scale: u32) {
     }
 }
 
-/// Paints soft multi-layered Liquid Glass Ambient Atmospheric Glow behind all floating panels!
+/// Paints clean matte background canvas (zero muddy glass blobs).
 pub fn paint_ambient_mesh(
     painter: &egui::Painter,
     rect: Rect,
     pal: Palette,
-    time: f32,
-    speed: f32,
-    enabled: bool,
-    eco: bool,
+    _time: f32,
+    _speed: f32,
+    _enabled: bool,
+    _eco: bool,
 ) {
     painter.rect_filled(rect, CornerRadius::ZERO, pal.bg);
-    if !enabled || eco || pal.is_light {
-        return;
-    }
-    let t = time * speed.clamp(0.0, 2.0) * 0.22;
-    let w = rect.width();
-    let h = rect.height();
-
-    let blobs = [
-        (Pos2::new(rect.left() + w * (0.20 + 0.06 * t.sin()), rect.top() + h * (0.18 + 0.05 * t.cos())), w.max(h) * 0.42, pal.mesh_c1),
-        (Pos2::new(rect.left() + w * (0.82 + 0.05 * (t * 0.8 + 1.4).cos()), rect.top() + h * (0.28 + 0.06 * (t * 0.9).sin())), w.max(h) * 0.38, pal.mesh_c2),
-        (Pos2::new(rect.left() + w * (0.52 + 0.07 * (t * 0.65 + 2.6).sin()), rect.top() + h * (0.84 + 0.05 * (t * 0.7).cos())), w.max(h) * 0.40, pal.mesh_c3),
-    ];
-
-    // Concentric feathered soft circles simulate silky GPU radial gradients at <0.1ms cost
-    for (center, max_r, col) in blobs {
-        for ring in [1.0_f32, 0.74, 0.50, 0.28] {
-            let alpha = match ring {
-                r if r > 0.9 => 11u8,
-                r if r > 0.65 => 15,
-                r if r > 0.4 => 18,
-                _ => 22,
-            };
-            painter.circle_filled(center, max_r * ring, with_alpha(col, alpha));
-        }
-    }
 }
 
-/// Paints a sleek Liquid Glass floating panel with top specular highlight rim.
+/// Crisp modern matte panel container.
 pub fn glass_panel_frame(pal: Palette, radius: u8) -> egui::Frame {
     egui::Frame::NONE
         .fill(pal.panel_glass)
         .stroke(Stroke::new(1.0_f32, pal.border))
         .corner_radius(CornerRadius::same(radius))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 8],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_rgba_unmultiplied(0, 0, 0, if pal.is_light { 24 } else { 95 }),
-        })
 }
 
-pub fn paint_specular_top(painter: &egui::Painter, rect: Rect, pal: Palette) {
-    if pal.is_light {
-        return;
-    }
-    painter.hline(
-        (rect.left() + 14.0)..=(rect.right() - 14.0),
-        rect.top() + 1.0,
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 26)),
-    );
-}
+pub fn paint_specular_top(_painter: &egui::Painter, _rect: Rect, _pal: Palette) {}
 
 pub fn format_time_ms(ms: u64) -> String {
     let total_secs = ms / 1000;

@@ -1,4 +1,4 @@
-use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Ui};
+use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Ui, Vec2};
 
 use crate::data::{
     decode_preset_code, encode_preset_code, ShareablePresetPayload, AUTOEQ_PROFILES, EQ_LABELS,
@@ -9,7 +9,7 @@ use crate::logger;
 use crate::models::{AccountInfo, AppSettings, AppUpdateInfo, AudioDeviceInfo, BinaryStatus, CacheStats};
 use crate::theme::{color_to_hex, paint_app_loader, parse_hex};
 use crate::views::{ViewAction, ViewCtx};
-use crate::widgets::{collapsible_section, pill_button, sleek_slider, toggle_switch};
+use crate::widgets::{collapsible_section, pill_button, sleek_slider, styled_search_input, toggle_switch};
 
 #[allow(clippy::too_many_arguments)]
 pub fn show_settings_view(
@@ -49,19 +49,13 @@ pub fn show_settings_view(
 
     match *tab {
         0 => {
-            // 1. Themes & Liquid Glass
-            let theme_sum = format!("{} presets", THEME_PRESETS.len());
-            collapsible_section(ui, "set_themes", Icon::Sparkles, "Liquid Glass & Themes", &theme_sum, vctx.pal, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Liquid Glass ambient translucency");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if toggle_switch(ui, &mut settings.glass.liquid_glass_enabled, vctx.pal) {
-                            vctx.actions.push(ViewAction::SettingsChanged);
-                        }
-                    });
-                });
-                ui.add_space(6.0);
+            // 1. Themes (20 rich studio themes with live color swatch previews!)
+            let theme_sum = format!("{} studio themes", THEME_PRESETS.len());
+            collapsible_section(ui, "set_themes", Icon::Sparkles, "Color Themes & Presets", &theme_sum, vctx.pal, |ui| {
+                ui.label(RichText::new("Pick a crisp dark, OLED, or light studio theme — or match your playing artwork automatically.").size(12.0).color(vctx.pal.text_muted));
+                ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(8.0);
                     for p in THEME_PRESETS {
                         let active = if p.accent_auto {
                             settings.glass.theme_mode == "adaptive" && settings.glass.accent_auto
@@ -70,7 +64,31 @@ pub fn show_settings_view(
                                 && settings.glass.bg_color.eq_ignore_ascii_case(p.bg)
                                 && settings.glass.accent_color.eq_ignore_ascii_case(p.accent)
                         };
-                        if pill_button(ui, if active { Some(Icon::Check) } else { None }, p.name, active, vctx.pal).clicked() {
+                        let bg_c = parse_hex(p.bg, Color32::BLACK);
+                        let surf_c = parse_hex(p.surface, Color32::DARK_GRAY);
+                        let acc_c = parse_hex(p.accent, vctx.pal.accent);
+                        let fr = egui::Frame::NONE
+                            .fill(if active { vctx.pal.accent_soft } else { vctx.pal.card })
+                            .stroke(Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, if active { vctx.pal.accent } else { vctx.pal.border }))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(156.0);
+                                ui.horizontal(|ui| {
+                                    for c in [bg_c, surf_c, acc_c] {
+                                        let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                        ui.painter().circle_filled(r.center(), 6.0, c);
+                                        ui.painter().circle_stroke(r.center(), 6.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 55)));
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(p.name).size(12.0).strong().color(if active { vctx.pal.text } else { vctx.pal.text }));
+                                });
+                            });
+                        let resp = ui.interact(fr.response.rect, ui.id().with(("th_sw", p.name)), Sense::click());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
                             settings.glass.theme_mode = p.mode.to_string();
                             settings.glass.custom_colors_enabled = !p.accent_auto;
                             settings.glass.bg_color = p.bg.to_string();
@@ -86,26 +104,47 @@ pub fn show_settings_view(
             });
             ui.add_space(8.0);
 
-            // 2. Custom Colors & Wallpaper
-            collapsible_section(ui, "set_colors", Icon::Edit, "Custom Colors & Wallpaper", &settings.glass.accent_color.clone(), vctx.pal, |ui| {
+            // 2. Custom Palette & Wallpaper
+            collapsible_section(ui, "set_colors", Icon::Edit, "Custom Palette & Wallpaper", &settings.glass.accent_color.clone(), vctx.pal, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Auto accent from playing album artwork");
+                    ui.label("Auto accent color from playing album cover");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if toggle_switch(ui, &mut settings.glass.accent_auto, vctx.pal) {
                             vctx.actions.push(ViewAction::SettingsChanged);
                         }
                     });
                 });
-                if !settings.glass.accent_auto {
-                    ui.horizontal(|ui| {
-                        ui.label("Accent Color");
-                        let mut c = parse_hex(&settings.glass.accent_color, Color32::from_rgb(225, 29, 72));
-                        if ui.color_edit_button_srgba(&mut c).changed() {
-                            settings.glass.accent_color = color_to_hex(c);
+                ui.horizontal(|ui| {
+                    ui.label("Enable custom color overrides");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if toggle_switch(ui, &mut settings.glass.custom_colors_enabled, vctx.pal) {
                             vctx.actions.push(ViewAction::SettingsChanged);
                         }
                     });
-                }
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(14.0, 8.0);
+                    let mut pick = |ui: &mut Ui, label: &str, hex: &mut String, fallback: Color32| {
+                        ui.horizontal(|ui| {
+                            let mut c = parse_hex(hex, fallback);
+                            if ui.color_edit_button_srgba(&mut c).changed() {
+                                *hex = color_to_hex(c);
+                                settings.glass.custom_colors_enabled = true;
+                                vctx.actions.push(ViewAction::SettingsChanged);
+                            }
+                            ui.label(RichText::new(label).size(12.5));
+                        });
+                    };
+                    if !settings.glass.accent_auto {
+                        pick(ui, "Accent", &mut settings.glass.accent_color, Color32::from_rgb(225, 29, 72));
+                    }
+                    pick(ui, "Background", &mut settings.glass.bg_color, Color32::from_rgb(9, 10, 13));
+                    pick(ui, "Surface", &mut settings.glass.surface_color, Color32::from_rgb(18, 20, 26));
+                    pick(ui, "Text", &mut settings.glass.text_color, Color32::from_rgb(244, 244, 245));
+                    pick(ui, "Muted Text", &mut settings.glass.muted_text_color, Color32::from_rgb(156, 163, 175));
+                });
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label("Custom Background Wallpaper:");
                     if pill_button(ui, Some(Icon::Folder), "Choose Image", false, vctx.pal).clicked() {
@@ -121,9 +160,9 @@ pub fn show_settings_view(
                 });
                 if !settings.glass.wallpaper_path.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label(format!("Wallpaper Dim: {}%", (settings.glass.wallpaper_dim * 100.0) as u32));
+                        ui.label(format!("Wallpaper Dimming: {}%", (settings.glass.wallpaper_dim * 100.0) as u32));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if sleek_slider(ui, &mut settings.glass.wallpaper_dim, 0.1..=0.9, 190.0, vctx.pal) {
+                            if sleek_slider(ui, &mut settings.glass.wallpaper_dim, 0.1..=0.92, 200.0, vctx.pal) {
                                 vctx.actions.push(ViewAction::SettingsChanged);
                             }
                         });
@@ -134,37 +173,37 @@ pub fn show_settings_view(
 
             // 3. Motion, Loading Animation & Eco Mode
             let loader_sum = format!("{}{}", settings.glass.loader_style, if settings.glass.eco_mode { " • Eco" } else { "" });
-            collapsible_section(ui, "set_motion", Icon::Sparkles, "Motion, Loading Animation & Eco Mode", &loader_sum, vctx.pal, |ui| {
+            collapsible_section(ui, "set_motion", Icon::Sparkles, "Loading Animation & Motion", &loader_sum, vctx.pal, |ui| {
                 ui.label(RichText::new("Loading Indicator Style (live preview)").size(13.0).strong());
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(8.0);
                     for (id, label, desc) in LOADER_STYLES {
                         let active = settings.glass.loader_style == *id;
-                        egui::Frame::NONE
+                        let fr = egui::Frame::NONE
                             .fill(if active { vctx.pal.accent_soft } else { vctx.pal.card })
                             .stroke(Stroke::new(1.0_f32, if active { vctx.pal.accent } else { vctx.pal.border }))
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(egui::Margin::same(10))
                             .show(ui, |ui| {
                                 ui.set_width(184.0);
-                                let resp = ui
-                                    .horizontal(|ui| {
-                                        paint_app_loader(ui, 24.0, id, if active { vctx.pal.accent } else { vctx.pal.text });
-                                        ui.vertical(|ui| {
-                                            ui.label(RichText::new(*label).size(12.5).strong());
-                                            ui.label(RichText::new(*desc).size(10.8).color(vctx.pal.text_muted));
-                                        });
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                if resp.clicked() {
-                                    settings.glass.loader_style = (*id).to_string();
-                                    vctx.actions.push(ViewAction::SettingsChanged);
-                                }
+                                ui.horizontal(|ui| {
+                                    paint_app_loader(ui, 24.0, id, if active { vctx.pal.accent } else { vctx.pal.text });
+                                    ui.vertical(|ui| {
+                                        ui.label(RichText::new(*label).size(12.5).strong());
+                                        ui.label(RichText::new(*desc).size(10.8).color(vctx.pal.text_muted));
+                                    });
+                                });
                             });
+                        let resp = ui.interact(fr.response.rect, ui.id().with(("ld_sw", *id)), Sense::click());
+                        if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+                        if resp.clicked() {
+                            settings.glass.loader_style = (*id).to_string();
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
                     }
                 });
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label("Auto-scroll Home carousels (Listen Again & Featured)");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -174,7 +213,7 @@ pub fn show_settings_view(
                     });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Eco Power Mode (pauses ambient mesh & background motion)");
+                    ui.label("Eco Power Mode (pauses carousel auto-scroll & extra motion)");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if toggle_switch(ui, &mut settings.glass.eco_mode, vctx.pal) {
                             vctx.actions.push(ViewAction::SettingsChanged);
@@ -184,28 +223,60 @@ pub fn show_settings_view(
             });
             ui.add_space(8.0);
 
-            // 4. Layout, Player Bar, Artwork & Mini-Window Skins
-            let lay_sum = format!("{} • {}", settings.glass.player_bar_style, settings.glass.art_shape);
-            collapsible_section(ui, "set_layout", Icon::Sliders, "Layout, Player Bar & Artwork", &lay_sum, vctx.pal, |ui| {
-                ui.horizontal(|ui| {
+            // 4. Layout, Borders, Player Bar, Sidebar & Floating Skins
+            let lay_sum = format!("{} • {}px • {}%", settings.glass.player_bar_style, settings.glass.border_radius, settings.glass.ui_scale);
+            collapsible_section(ui, "set_layout", Icon::Sliders, "Interface Layout, Borders & Skins", &lay_sum, vctx.pal, |ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Player Bar Style:");
-                    for (id, lbl) in [("dock", "Floating Dock"), ("flush", "Flush Edge"), ("capsule", "Capsule")] {
+                    for (id, lbl) in [("dock", "Floating Dock"), ("flush", "Flush Edge"), ("capsule", "Centered Capsule")] {
                         if pill_button(ui, None, lbl, settings.glass.player_bar_style == id, vctx.pal).clicked() {
                             settings.glass.player_bar_style = id.to_string();
                             vctx.actions.push(ViewAction::SettingsChanged);
                         }
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Layout Density:");
+                    for (id, lbl) in [("compact", "Compact"), ("default", "Comfortable"), ("cozy", "Spacious")] {
+                        if pill_button(ui, None, lbl, settings.glass.density == id, vctx.pal).clicked() {
+                            settings.glass.density = id.to_string();
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Panel Borders:");
+                    for (id, lbl) in [("hairline", "Subtle Hairline"), ("crisp", "Crisp Outline"), ("borderless", "Borderless")] {
+                        if pill_button(ui, None, lbl, settings.glass.border_style == id, vctx.pal).clicked() {
+                            settings.glass.border_style = id.to_string();
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Album Art Style:");
-                    for (id, lbl) in [("soft", "Soft Rounded"), ("vinyl", "Vinyl Sleeve Hover")] {
+                    for (id, lbl) in [("soft", "Soft Rounded"), ("sharp", "Sharp Modern"), ("vinyl", "Vinyl Sleeve Hover")] {
                         if pill_button(ui, None, lbl, settings.glass.art_shape == id, vctx.pal).clicked() {
                             settings.glass.art_shape = id.to_string();
                             vctx.actions.push(ViewAction::SettingsChanged);
                         }
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Now Playing Layout:");
+                    for (id, lbl) in [("split", "Split Studio"), ("cinema", "Cinema"), ("minimal", "Minimal")] {
+                        if pill_button(ui, None, lbl, settings.glass.now_playing_layout == id, vctx.pal).clicked() {
+                            settings.glass.now_playing_layout = id.to_string();
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Mini-Player Skin:");
                     for (id, lbl) in [("bar", "Compact Bar"), ("square", "Square Art"), ("pill", "Floating Pill")] {
                         if pill_button(ui, None, lbl, settings.glass.mini_player_skin == id, vctx.pal).clicked() {
@@ -214,20 +285,13 @@ pub fn show_settings_view(
                         }
                     }
                 });
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label("Zen Mode (hide sidebar)");
+                    ui.label(format!("Corner Roundness: {}px", settings.glass.border_radius));
+                    let mut r = settings.glass.border_radius as f32;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if toggle_switch(ui, &mut settings.glass.zen_mode, vctx.pal) {
-                            vctx.actions.push(ViewAction::SettingsChanged);
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Compact Sidebar Rail");
-                    let mut is_rail = settings.glass.sidebar_mode == "rail";
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if toggle_switch(ui, &mut is_rail, vctx.pal) {
-                            settings.glass.sidebar_mode = if is_rail { "rail".to_string() } else { "expanded".to_string() };
+                        if sleek_slider(ui, &mut r, 0.0..=22.0, 200.0, vctx.pal) {
+                            settings.glass.border_radius = r.round() as u32;
                             vctx.actions.push(ViewAction::SettingsChanged);
                         }
                     });
@@ -236,11 +300,52 @@ pub fn show_settings_view(
                     ui.label(format!("UI Scale: {}%", settings.glass.ui_scale));
                     let mut sc = settings.glass.ui_scale as f32;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if sleek_slider(ui, &mut sc, 90.0..=115.0, 190.0, vctx.pal) {
+                        if sleek_slider(ui, &mut sc, 88.0..=118.0, 200.0, vctx.pal) {
                             settings.glass.ui_scale = sc.round() as u32;
                             vctx.actions.push(ViewAction::SettingsChanged);
                         }
                     });
+                });
+                ui.horizontal(|ui| {
+                    ui.label(format!("Floating Island / Mini-Player Opacity: {}%", (settings.glass.mini_window_opacity * 100.0) as u32));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if sleek_slider(ui, &mut settings.glass.mini_window_opacity, 0.6..=1.0, 200.0, vctx.pal) {
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Zen Mode (hide sidebar completely)");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if toggle_switch(ui, &mut settings.glass.zen_mode, vctx.pal) {
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Compact Sidebar Rail (icons only)");
+                    let mut is_rail = settings.glass.sidebar_mode == "rail";
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if toggle_switch(ui, &mut is_rail, vctx.pal) {
+                            settings.glass.sidebar_mode = if is_rail { "rail".to_string() } else { "expanded".to_string() };
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label(RichText::new("Visible Sidebar Shortcuts").size(12.5).strong());
+                ui.horizontal_wrapped(|ui| {
+                    for (id, lbl) in [("explore", "Explore"), ("radio", "Live Radio"), ("stats", "Stats"), ("downloads", "Downloads")] {
+                        let visible = !settings.glass.hidden_sidebar_items.iter().any(|x| x == id);
+                        if pill_button(ui, if visible { Some(Icon::Check) } else { None }, lbl, visible, vctx.pal).clicked() {
+                            if visible {
+                                settings.glass.hidden_sidebar_items.push(id.to_string());
+                            } else {
+                                settings.glass.hidden_sidebar_items.retain(|x| x != id);
+                            }
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    }
                 });
             });
         }
@@ -340,7 +445,7 @@ pub fn show_settings_view(
                 });
                 ui.add_space(10.0);
                 ui.label(RichText::new("AutoEQ Headphone Correction (28 Harman Profiles)").size(12.5).strong());
-                ui.add(egui::TextEdit::singleline(autoeq_query).hint_text("Search AirPods, Sony XM5, HD 600, DT 770...").desired_width(280.0));
+                styled_search_input(ui, autoeq_query, "Search AirPods, Sony XM5, HD 600, DT 770...", 320.0, vctx.pal);
                 let q = autoeq_query.to_lowercase();
                 ui.horizontal_wrapped(|ui| {
                     for prof in AUTOEQ_PROFILES.iter().filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q) || p.brand.to_lowercase().contains(&q)).take(10) {
@@ -466,7 +571,33 @@ pub fn show_settings_view(
         }
         3 => {
             let dl_sum = settings.downloads.format.clone();
-            collapsible_section(ui, "set_dl", Icon::Download, "Downloads, Local Music Folders & Cache", &dl_sum, vctx.pal, |ui| {
+            collapsible_section(ui, "set_dl", Icon::Download, "Downloads, Format, Local Music Folders & Cache", &dl_sum, vctx.pal, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Download Format:");
+                    for (id, lbl) in [("best", "Original Best"), ("opus", "Opus"), ("m4a", "M4A / AAC"), ("mp3", "MP3 320k"), ("flac", "FLAC Lossless")] {
+                        if pill_button(ui, None, lbl, settings.downloads.format == id, vctx.pal).clicked() {
+                            settings.downloads.format = id.to_string();
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Offline Mode (play only cached & downloaded songs)");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if toggle_switch(ui, &mut settings.downloads.offline_mode, vctx.pal) {
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Embed album artwork thumbnail in downloaded files");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if toggle_switch(ui, &mut settings.downloads.embed_thumbnail, vctx.pal) {
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    });
+                });
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(format!("Folder: {}", if settings.downloads.directory.is_empty() { "Default Music/LiquidYTM" } else { &settings.downloads.directory }));
                     if pill_button(ui, Some(Icon::Folder), "Choose Folder", false, vctx.pal).clicked() {

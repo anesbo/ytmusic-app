@@ -30,8 +30,8 @@ use egui::{
 };
 
 use crate::backend::{
-    acquire_single_instance, cleanup_single_instance, find_own_main_hwnd, wake_native_hwnd,
-    ArtworkCache, NativeBackend, SingleInstanceGuard, UiEvent,
+    acquire_single_instance, apply_win32_window_icon, cleanup_single_instance, find_own_main_hwnd,
+    wake_native_hwnd, ArtworkCache, NativeBackend, SingleInstanceGuard, UiEvent,
 };
 use crate::data::TASTE_VIBES;
 use crate::icons::{icon_button, paint_icon, Icon};
@@ -48,7 +48,7 @@ use crate::overlays::{
 };
 use crate::settings_view::show_settings_view;
 use crate::theme::{
-    apply_egui_style, blend_color, glass_panel_frame, install_native_fonts, paint_ambient_mesh,
+    apply_egui_style, glass_panel_frame, install_native_fonts, paint_ambient_mesh,
     paint_brand_logo, paint_specular_top, palette_from_settings, with_alpha,
 };
 use crate::views::{
@@ -775,6 +775,7 @@ impl eframe::App for LiquidYtmApp {
             let h = find_own_main_hwnd();
             if h != 0 {
                 self.backend.main_hwnd.store(h, std::sync::atomic::Ordering::Relaxed);
+                apply_win32_window_icon(h);
             }
         }
         let now = ctx.input(|i| i.time);
@@ -826,18 +827,23 @@ impl eframe::App for LiquidYtmApp {
             }
         }
 
-        // Close button -> switch to Dynamic Island if enabled!
+        // Close button -> minimize cleanly to Taskbar + open Dynamic Island (NEVER stuck hidden!)
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.settings.mini_player_on_close {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.island_open = true;
                 self.main_hidden_for_island = true;
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             } else {
                 cleanup_single_instance();
                 self.backend.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.backend.audio.stop();
             }
+        }
+        // If user clicks the Taskbar icon directly while tucked in Dynamic Island, restore smoothly!
+        if self.main_hidden_for_island && ctx.input(|i| i.viewport().minimized == Some(false) && i.viewport().focused == Some(true)) {
+            self.main_hidden_for_island = false;
+            self.island_open = false;
         }
 
         // A-B Loop check
@@ -946,7 +952,14 @@ impl eframe::App for LiquidYtmApp {
             if io.toggle_play { self.backend.audio.toggle_play_pause(); }
             if io.prev { self.play_prev(); }
             if io.next { self.advance_next(false, now); }
+            if let Some(ms) = io.seek_ms { self.backend.audio.seek(ms); }
             if let Some(v) = io.volume { self.backend.audio.set_volume(v); }
+            if io.play_taste {
+                self.taste_idx = (self.taste_idx + 1) % TASTE_VIBES.len() as isize;
+                let (id, lbl, q) = TASTE_VIBES[self.taste_idx as usize];
+                self.taste_busy = true;
+                self.backend.build_taste_queue(id.to_string(), lbl.to_string(), q.to_string(), self.discovery_pct);
+            }
             if io.restore_main {
                 self.island_open = false;
                 self.main_hidden_for_island = false;
@@ -997,9 +1010,9 @@ impl eframe::App for LiquidYtmApp {
             }
         }
 
-        // Skip rendering the hidden main window while tucked into Dynamic Island (keeps CPU < 1%!)
+        // Skip rendering the hidden main window while tucked into Dynamic Island (keeps CPU minimal & Island smooth!)
         if self.main_hidden_for_island {
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            ctx.request_repaint_after(std::time::Duration::from_millis(45));
             return;
         }
 
@@ -1107,14 +1120,14 @@ impl eframe::App for LiquidYtmApp {
                 });
             });
 
-        // Live Search Suggestions Dropdown
+        // Live Search Suggestions Dropdown (with click-outside-to-close)
         if self.show_suggestions && !self.search_suggestions.is_empty() && search_bar_rect != Rect::NOTHING {
-            egui::Area::new(Id::new("search_sug_dd"))
+            let sug_area = egui::Area::new(Id::new("search_sug_dd"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(Pos2::new(search_bar_rect.left(), search_bar_rect.bottom() + 6.0))
                 .show(ctx, |ui| {
                     glass_panel_frame(pal, 12)
-                        .fill(blend_color(pal.surface, Color32::BLACK, 0.05))
+                        .fill(pal.surface)
                         .stroke(Stroke::new(1.0_f32, pal.border_strong))
                         .inner_margin(egui::Margin::same(6))
                         .show(ui, |ui| {
@@ -1129,6 +1142,13 @@ impl eframe::App for LiquidYtmApp {
                             }
                         });
                 });
+            if ctx.input(|i| i.pointer.any_pressed()) {
+                if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                    if !sug_area.response.rect.contains(pos) && !search_bar_rect.contains(pos) {
+                        self.show_suggestions = false;
+                    }
+                }
+            }
         }
 
         // Bottom Liquid Glass Player Dock
@@ -1273,13 +1293,14 @@ impl eframe::App for LiquidYtmApp {
                                 resp.clicked()
                             };
 
+                            let hidden_sb = self.settings.glass.hidden_sidebar_items.clone();
                             if nav_item(ui, Icon::Home, "Home", matches!(cur, Route::Home)) { self.navigate(Route::Home); }
-                            if nav_item(ui, Icon::Compass, "Explore", matches!(cur, Route::Explore)) { self.navigate(Route::Explore); }
-                            if nav_item(ui, Icon::Radio, "Live Radio", matches!(cur, Route::Radio)) { self.navigate(Route::Radio); }
+                            if !hidden_sb.iter().any(|x| x == "explore") && nav_item(ui, Icon::Compass, "Explore", matches!(cur, Route::Explore)) { self.navigate(Route::Explore); }
+                            if !hidden_sb.iter().any(|x| x == "radio") && nav_item(ui, Icon::Radio, "Live Radio", matches!(cur, Route::Radio)) { self.navigate(Route::Radio); }
                             if self.galaxy_enabled && nav_item(ui, Icon::Sparkles, "Music Galaxy", matches!(cur, Route::Galaxy)) { self.navigate(Route::Galaxy); }
                             if nav_item(ui, Icon::Library, "Library", matches!(cur, Route::Library { .. })) { self.navigate(Route::Library { tab: 0 }); }
-                            if nav_item(ui, Icon::BarChart, "Stats", matches!(cur, Route::Stats)) { self.navigate(Route::Stats); }
-                            if nav_item(ui, Icon::Download, "Downloads", matches!(cur, Route::Downloads)) { self.navigate(Route::Downloads); }
+                            if !hidden_sb.iter().any(|x| x == "stats") && nav_item(ui, Icon::BarChart, "Stats", matches!(cur, Route::Stats)) { self.navigate(Route::Stats); }
+                            if !hidden_sb.iter().any(|x| x == "downloads") && nav_item(ui, Icon::Download, "Downloads", matches!(cur, Route::Downloads)) { self.navigate(Route::Downloads); }
                             if nav_item(ui, Icon::Settings, "Settings", matches!(cur, Route::Settings { .. })) { self.navigate(Route::Settings { tab: 0 }); }
 
                             ui.add_space(6.0);

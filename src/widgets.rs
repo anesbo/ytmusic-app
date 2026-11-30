@@ -228,7 +228,58 @@ pub fn collapsible_section(
         });
 }
 
-/// Interactive Liquid Glass Media Card with 0.48s hover lift, Vinyl Sleeve option, cursor glow & spring play FAB!
+/// Spacious styled search input with leading magnifying glass icon and clear button.
+pub fn styled_search_input(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    pal: Palette,
+) -> egui::Response {
+    let mut text_resp: Option<egui::Response> = None;
+    let hov_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 18);
+    let fr = egui::Frame::NONE
+        .fill(pal.card)
+        .stroke(Stroke::new(1.0_f32, pal.border_strong))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.set_width(width);
+            ui.set_min_height(24.0);
+            ui.horizontal_centered(|ui| {
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                paint_icon(ui.painter(), ir, Icon::Search, pal.text_muted);
+                let te = ui.add(
+                    egui::TextEdit::singleline(value)
+                        .frame(false)
+                        .hint_text(hint)
+                        .font(FontId::proportional(13.0))
+                        .desired_width((width - 54.0).max(120.0)),
+                );
+                if !value.is_empty()
+                    && icon_button(ui, Icon::Close, 20.0, false, pal.accent, pal.text_muted, hov_bg, "Clear").clicked()
+                {
+                    value.clear();
+                }
+                text_resp = Some(te);
+            });
+        });
+    if let Some(r) = text_resp {
+        if r.has_focus() {
+            ui.painter().rect_stroke(
+                fr.response.rect,
+                CornerRadius::same(10),
+                Stroke::new(1.5_f32, pal.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        r
+    } else {
+        fr.response
+    }
+}
+
+/// Interactive Studio Media Card with silky cubic-eased hover elevation, clean vignette & rising Play FAB!
 #[allow(clippy::too_many_arguments)]
 pub fn media_card(
     ui: &mut Ui,
@@ -242,14 +293,20 @@ pub fn media_card(
     pal: Palette,
 ) -> bool {
     let art_size = width - 20.0;
-    let total_h = art_size + 64.0;
+    let total_h = art_size + 66.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, total_h), Sense::click());
-    let hover_t = ui.ctx().animate_bool_with_time(id.with("hov"), resp.hovered(), 0.48);
-    let draw_rect = rect.translate(Vec2::new(0.0, -hover_t * 4.0));
+    let parent_clip = ui.clip_rect();
+    if !parent_clip.intersects(rect) {
+        return false;
+    }
 
-    let painter = ui.painter();
-    let fill = blend_color(pal.card, pal.card_hover, hover_t);
-    let border_col = blend_color(pal.border, with_alpha(pal.accent, 115), hover_t);
+    let raw_h = ui.ctx().animate_bool_with_time(id.with("hov"), resp.hovered(), 0.28);
+    let ease = 1.0 - (1.0 - raw_h).powi(3);
+    let draw_rect = rect.translate(Vec2::new(0.0, -ease * 3.0));
+
+    let painter = ui.painter().with_clip_rect(parent_clip);
+    let fill = blend_color(pal.card, pal.card_hover, ease);
+    let border_col = blend_color(pal.border, blend_color(pal.border_strong, pal.accent, 0.55), ease);
     painter.rect(
         draw_rect,
         CornerRadius::same(pal.radius as u8),
@@ -258,67 +315,59 @@ pub fn media_card(
         egui::StrokeKind::Inside,
     );
 
-    // Subtle specular top line
-    if !pal.is_light {
-        painter.hline(
-            (draw_rect.left() + 10.0)..=(draw_rect.right() - 10.0),
-            draw_rect.top() + 1.0,
-            Stroke::new(1.0_f32, with_alpha(Color32::WHITE, (18.0 + hover_t * 20.0) as u8)),
-        );
-    }
-
-    // Cursor spotlight radial bloom on hover
-    if hover_t > 0.02 {
-        if let Some(pos) = resp.hover_pos() {
-            let clip_p = painter.with_clip_rect(draw_rect);
-            clip_p.circle_filled(pos, 72.0, with_alpha(pal.accent, (20.0 * hover_t) as u8));
-        }
-    }
-
     let art_rect = Rect::from_min_size(
         Pos2::new(draw_rect.left() + 10.0, draw_rect.top() + 10.0),
         Vec2::splat(art_size),
     );
 
-    // Vinyl Sleeve sliding record effect!
-    if vinyl_sleeve && !round_art && hover_t > 0.02 {
-        let vc = Pos2::new(art_rect.center().x + hover_t * 20.0, art_rect.center().y);
-        let vr = art_size * 0.44;
-        painter.circle_filled(vc, vr, Color32::from_rgb(16, 16, 20));
-        painter.circle_stroke(vc, vr * 0.72, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)));
-        painter.circle_filled(vc, vr * 0.24, pal.accent);
-        painter.circle_filled(vc, vr * 0.07, Color32::from_rgb(14, 14, 18));
+    // Optional Vinyl Sleeve sliding record effect (strictly clipped inside card!)
+    if vinyl_sleeve && !round_art && ease > 0.02 {
+        let vclip = painter.with_clip_rect(draw_rect.intersect(parent_clip));
+        let vc = Pos2::new(art_rect.center().x + ease * 16.0, art_rect.center().y);
+        let vr = art_size * 0.43;
+        vclip.circle_filled(vc, vr, Color32::from_rgb(16, 16, 20));
+        vclip.circle_stroke(vc, vr * 0.72, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)));
+        vclip.circle_filled(vc, vr * 0.24, pal.accent);
+        vclip.circle_filled(vc, vr * 0.07, Color32::from_rgb(14, 14, 18));
     }
 
-    paint_artwork(painter, art_rect, tex, round_art, pal);
+    paint_artwork(&painter, art_rect, tex, round_art, pal);
 
-    // Spring Play FAB rises smoothly on hover
-    if hover_t > 0.04 {
-        let fab_r = 17.0 * (0.84 + 0.16 * hover_t);
-        let fab_c = Pos2::new(art_rect.right() - 22.0, art_rect.bottom() - 22.0 + (1.0 - hover_t) * 9.0);
-        painter.circle_filled(fab_c, fab_r + 3.0, with_alpha(pal.accent, (60.0 * hover_t) as u8));
-        painter.circle_filled(fab_c, fab_r, with_alpha(pal.accent, (255.0 * hover_t) as u8));
+    // Clean hover scrim + smoothly rising Play FAB
+    if ease > 0.03 {
+        let cr = if round_art {
+            CornerRadius::same((art_size * 0.5) as u8)
+        } else {
+            CornerRadius::same((art_size * 0.11).clamp(5.0, 18.0) as u8)
+        };
+        painter.rect_filled(art_rect, cr, Color32::from_rgba_unmultiplied(0, 0, 0, (48.0 * ease) as u8));
+
+        let fab_r = 18.0 * (0.86 + 0.14 * ease);
+        let fab_c = Pos2::new(art_rect.right() - 23.0, art_rect.bottom() - 23.0 + (1.0 - ease) * 10.0);
+        painter.circle_filled(fab_c + Vec2::new(0.0, 2.0), fab_r + 1.0, Color32::from_rgba_unmultiplied(0, 0, 0, (95.0 * ease) as u8));
+        painter.circle_filled(fab_c, fab_r, with_alpha(pal.accent, (255.0 * ease) as u8));
         paint_icon(
-            painter,
-            Rect::from_center_size(fab_c + Vec2::new(1.0, 0.0), Vec2::splat(16.0)),
+            &painter,
+            Rect::from_center_size(fab_c + Vec2::new(1.2, 0.0), Vec2::splat(16.0)),
             Icon::Play,
-            with_alpha(Color32::WHITE, (255.0 * hover_t) as u8),
+            with_alpha(Color32::WHITE, (255.0 * ease) as u8),
         );
     }
 
-    let clip = painter.with_clip_rect(Rect::from_min_max(
-        Pos2::new(draw_rect.left() + 10.0, art_rect.bottom() + 6.0),
-        Pos2::new(draw_rect.right() - 10.0, draw_rect.bottom() - 4.0),
-    ));
+    let text_rect = Rect::from_min_max(
+        Pos2::new(draw_rect.left() + 10.0, art_rect.bottom() + 8.0),
+        Pos2::new(draw_rect.right() - 10.0, draw_rect.bottom() - 6.0),
+    );
+    let clip = painter.with_clip_rect(text_rect.intersect(parent_clip));
     clip.text(
-        Pos2::new(draw_rect.left() + 10.0, art_rect.bottom() + 16.0),
+        Pos2::new(draw_rect.left() + 10.0, art_rect.bottom() + 18.0),
         egui::Align2::LEFT_CENTER,
         truncate_chars(title, 22),
         FontId::proportional(13.5),
         pal.text,
     );
     clip.text(
-        Pos2::new(draw_rect.left() + 10.0, art_rect.bottom() + 36.0),
+        Pos2::new(draw_rect.left() + 10.0, art_rect.bottom() + 38.0),
         egui::Align2::LEFT_CENTER,
         truncate_chars(subtitle, 24),
         FontId::proportional(11.8),
@@ -402,6 +451,8 @@ pub fn horizontal_carousel(
     st.offset = st.offset.clamp(0.0, max_scroll);
     st.target = st.target.clamp(0.0, max_scroll);
 
+    let parent_clip = ui.clip_rect();
+    let carousel_clip = outer_rect.intersect(parent_clip);
     let mut child_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_size(
@@ -410,7 +461,7 @@ pub fn horizontal_carousel(
             ))
             .layout(Layout::left_to_right(Align::TOP)),
     );
-    child_ui.set_clip_rect(outer_rect);
+    child_ui.set_clip_rect(carousel_clip);
     add_cards(&mut child_ui);
 
     let can_left = st.offset > 4.0;
@@ -421,14 +472,18 @@ pub fn horizontal_carousel(
         if !enabled { continue; }
         let cx = if is_left { outer_rect.left() + 20.0 } else { outer_rect.right() - 20.0 };
         let btn_rect = Rect::from_center_size(Pos2::new(cx, outer_rect.top() + row_height * 0.40), Vec2::splat(36.0));
+        if !parent_clip.contains_rect(btn_rect) {
+            continue;
+        }
         let resp = ui.interact(btn_rect, id.with(if is_left { "lbtn" } else { "rbtn" }), Sense::click());
-        let hov = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.35);
-        let bg = blend_color(Color32::from_rgba_unmultiplied(14, 16, 24, 228), pal.accent, hov);
-        let rad = 18.0 + hov * 1.5;
-        ui.painter().circle_filled(btn_rect.center(), rad, bg);
-        ui.painter().circle_stroke(btn_rect.center(), rad, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 48)));
+        let hov = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.25);
+        let bg = blend_color(Color32::from_rgba_unmultiplied(16, 18, 26, 238), pal.accent, hov);
+        let rad = 18.0 + hov * 1.2;
+        let ap = ui.painter().with_clip_rect(parent_clip);
+        ap.circle_filled(btn_rect.center(), rad, bg);
+        ap.circle_stroke(btn_rect.center(), rad, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42)));
         paint_icon(
-            ui.painter(),
+            &ap,
             Rect::from_center_size(btn_rect.center(), Vec2::splat(18.0)),
             if is_left { Icon::ChevronLeft } else { Icon::ChevronRight },
             Color32::WHITE,
@@ -436,7 +491,7 @@ pub fn horizontal_carousel(
         if resp.clicked() {
             st.target = if is_left { (st.target - step).max(0.0) } else { (st.target + step).min(max_scroll) };
             st.pause_until = now + 4.5;
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -480,57 +535,80 @@ pub fn track_row(
     pal: Palette,
 ) -> TrackRowAction {
     let mut action = TrackRowAction::None;
-    let row_h = if compact { 58.0 } else { 54.0 };
+    let row_h = if compact { 58.0 } else { 56.0 };
     let avail_w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, row_h), Sense::click());
+    let parent_clip = ui.clip_rect();
+    if !parent_clip.intersects(rect) {
+        return TrackRowAction::None;
+    }
     let hovered = resp.hovered() || ui.rect_contains_pointer(rect);
-    let hov_t = ui.ctx().animate_bool_with_time(id.with("rh"), hovered, 0.35);
+    let raw_h = ui.ctx().animate_bool_with_time(id.with("rh"), hovered, 0.24);
+    let hov_t = 1.0 - (1.0 - raw_h).powi(3);
 
     let bg = if is_current {
         pal.accent_soft
     } else if hov_t > 0.01 {
-        with_alpha(pal.card_hover, (pal.card_hover.a() as f32 * hov_t) as u8)
+        with_alpha(pal.card_hover, (240.0 * hov_t) as u8)
     } else {
         Color32::TRANSPARENT
     };
     let border = if is_current {
         Stroke::new(1.0_f32, with_alpha(pal.accent, 110))
+    } else if hov_t > 0.05 {
+        Stroke::new(1.0_f32, with_alpha(pal.border_strong, (180.0 * hov_t) as u8))
     } else {
         Stroke::NONE
     };
-    ui.painter().rect(rect, CornerRadius::same(9), bg, border, egui::StrokeKind::Inside);
+    let rp = ui.painter().with_clip_rect(parent_clip);
+    rp.rect(rect, CornerRadius::same(9), bg, border, egui::StrokeKind::Inside);
 
-    let art_sz = if compact { 46.0 } else { 42.0 };
-    let art_rect = Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.center().y - art_sz * 0.5), Vec2::splat(art_sz));
-    paint_artwork(ui.painter(), art_rect, tex, false, pal);
-
-    // Subtle dark play/pause scrim over artwork on hover or current
-    if hovered || is_current {
-        ui.painter().rect_filled(art_rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(0, 0, 0, 125));
-        paint_icon(
-            ui.painter(),
-            art_rect.shrink(12.0),
-            if is_current && is_playing { Icon::Pause } else { Icon::Play },
-            Color32::WHITE,
+    if is_current || hov_t > 0.05 {
+        let bar_a = if is_current { 255 } else { (160.0 * hov_t) as u8 };
+        let bar_h = if is_current { 24.0 } else { 18.0 * hov_t };
+        rp.rect_filled(
+            Rect::from_center_size(Pos2::new(rect.left() + 3.0, rect.center().y), Vec2::new(3.0, bar_h)),
+            CornerRadius::same(2),
+            with_alpha(pal.accent, bar_a),
         );
     }
 
-    let right_w = if compact { 10.0 } else if show_reorder { 196.0 } else { 215.0 };
+    let art_sz = if compact { 44.0 } else { 42.0 };
+    let art_rect = Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.center().y - art_sz * 0.5), Vec2::splat(art_sz));
+    paint_artwork(&rp, art_rect, tex, false, pal);
+
+    // Smooth dark play/pause scrim over artwork on hover or current
+    let scrim_t = if is_current { 1.0 } else { hov_t };
+    if scrim_t > 0.04 {
+        rp.rect_filled(art_rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(0, 0, 0, (135.0 * scrim_t) as u8));
+        paint_icon(
+            &rp,
+            art_rect.shrink(11.5),
+            if is_current && is_playing { Icon::Pause } else { Icon::Play },
+            with_alpha(Color32::WHITE, (255.0 * scrim_t) as u8),
+        );
+    }
+
+    let right_w = if compact { 12.0 } else if show_reorder { 196.0 } else { 218.0 };
     let text_left = art_rect.right() + 12.0;
     let text_right = (rect.right() - right_w).max(text_left + 70.0);
 
     let mut title_x = text_left;
     if is_current && is_playing {
-        let eq_rect = Rect::from_min_size(Pos2::new(title_x, rect.top() + 13.0), Vec2::new(12.0, 12.0));
+        let eq_rect = Rect::from_min_size(Pos2::new(title_x, rect.top() + 14.0), Vec2::new(12.0, 12.0));
         let mut eq_ui = ui.new_child(egui::UiBuilder::new().max_rect(eq_rect));
+        eq_ui.set_clip_rect(eq_rect.intersect(parent_clip));
         paint_mini_eq(&mut eq_ui, Vec2::new(12.0, 12.0), pal.accent);
         title_x += 18.0;
     }
 
-    let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
-        Pos2::new(text_left, rect.top()),
-        Pos2::new(text_right, rect.bottom()),
-    ));
+    let text_clip = rp.with_clip_rect(
+        Rect::from_min_max(
+            Pos2::new(text_left, rect.top()),
+            Pos2::new(text_right, rect.bottom()),
+        )
+        .intersect(parent_clip),
+    );
     text_clip.text(
         Pos2::new(title_x, rect.top() + 19.0),
         egui::Align2::LEFT_CENTER,

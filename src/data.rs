@@ -16,18 +16,26 @@ pub struct ThemePreset {
 }
 
 pub const THEME_PRESETS: &[ThemePreset] = &[
-    ThemePreset { name: "Zinc Studio", bg: "#0c0d10", surface: "#15171c", accent: "#e11d48", text: "#f4f4f5", muted: "#a1a1aa", mode: "obsidian", accent_auto: false },
-    ThemePreset { name: "Adaptive Artwork", bg: "#0c0d12", surface: "#161822", accent: "#e11d48", text: "#f4f4f5", muted: "#a1a1aa", mode: "adaptive", accent_auto: true },
-    ThemePreset { name: "Midnight Slate", bg: "#0b1120", surface: "#131c31", accent: "#3b82f6", text: "#f1f5f9", muted: "#94a3b8", mode: "obsidian", accent_auto: false },
-    ThemePreset { name: "Tokyo Night", bg: "#0f101a", surface: "#181a2a", accent: "#8b5cf6", text: "#eef0ff", muted: "#9aa0c2", mode: "obsidian", accent_auto: false },
-    ThemePreset { name: "Rose Noir", bg: "#140b10", surface: "#21121a", accent: "#f43f5e", text: "#fdf2f8", muted: "#b89aa8", mode: "obsidian", accent_auto: false },
-    ThemePreset { name: "Warm Espresso", bg: "#120f0d", surface: "#1c1714", accent: "#d97706", text: "#f5f0eb", muted: "#a89f96", mode: "obsidian", accent_auto: false },
-    ThemePreset { name: "Forest Dark", bg: "#0a110e", surface: "#121d18", accent: "#10b981", text: "#ecfdf5", muted: "#8ca89c", mode: "obsidian", accent_auto: false },
-    ThemePreset { name: "Oceanic Teal", bg: "#081217", surface: "#102029", accent: "#06b6d4", text: "#ecfeff", muted: "#89aab5", mode: "obsidian", accent_auto: false },
-    ThemePreset { name: "Sunset Copper", bg: "#14100f", surface: "#201917", accent: "#ea580c", text: "#fff7ed", muted: "#b59d92", mode: "obsidian", accent_auto: false },
-    ThemePreset { name: "Pure OLED", bg: "#000000", surface: "#0e0e11", accent: "#f43f5e", text: "#fafafa", muted: "#8e8e93", mode: "oled", accent_auto: false },
-    ThemePreset { name: "Nordic Light", bg: "#eef1f6", surface: "#ffffff", accent: "#2563eb", text: "#111827", muted: "#4b5563", mode: "frosted_light", accent_auto: false },
-    ThemePreset { name: "Warm Paper", bg: "#f5f2eb", surface: "#fffdf9", accent: "#b45309", text: "#1c1917", muted: "#57534e", mode: "frosted_light", accent_auto: false },
+    ThemePreset { name: "Obsidian Studio", bg: "#090a0d", surface: "#12141a", accent: "#e11d48", text: "#f4f4f5", muted: "#9ca3af", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Adaptive Artwork", bg: "#090a0e", surface: "#13151d", accent: "#e11d48", text: "#f4f4f5", muted: "#9ca3af", mode: "adaptive", accent_auto: true },
+    ThemePreset { name: "Pure OLED", bg: "#000000", surface: "#0c0d10", accent: "#f43f5e", text: "#fafafa", muted: "#8e8e93", mode: "oled", accent_auto: false },
+    ThemePreset { name: "Zinc Matte", bg: "#0c0d10", surface: "#16181e", accent: "#f43f5e", text: "#f4f4f5", muted: "#a1a1aa", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Midnight Indigo", bg: "#090f1d", surface: "#111a2e", accent: "#3b82f6", text: "#f1f5f9", muted: "#94a3b8", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Tokyo Night", bg: "#0f101a", surface: "#171928", accent: "#8b5cf6", text: "#eef0ff", muted: "#9aa0c2", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Catppuccin Mocha", bg: "#11111b", surface: "#1e1e2e", accent: "#cba6f7", text: "#cdd6f4", muted: "#a6adc8", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Dracula Velvet", bg: "#151621", surface: "#212232", accent: "#ff79c6", text: "#f8f8f2", muted: "#9ea4c7", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Nordic Frost", bg: "#131720", surface: "#1d2330", accent: "#88c0d0", text: "#eceff4", muted: "#9aa7b8", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Rose Noir", bg: "#130a0f", surface: "#1f1119", accent: "#f43f5e", text: "#fdf2f8", muted: "#b89aa8", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Crimson Velvet", bg: "#12090b", surface: "#1d1014", accent: "#dc2626", text: "#fef2f2", muted: "#b5969c", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Royal Amethyst", bg: "#0e0a16", surface: "#181226", accent: "#a855f7", text: "#faf5ff", muted: "#a695ba", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Forest Emerald", bg: "#08100d", surface: "#101c17", accent: "#10b981", text: "#ecfdf5", muted: "#8ca89c", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Spotify Carbon", bg: "#0a0a0a", surface: "#151515", accent: "#1db954", text: "#ffffff", muted: "#a3a3a3", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Oceanic Teal", bg: "#071116", surface: "#0f1e27", accent: "#06b6d4", text: "#ecfeff", muted: "#89aab5", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Cyberpunk Neon", bg: "#0a0814", surface: "#141026", accent: "#ec4899", text: "#f5f3ff", muted: "#9f94c4", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Warm Espresso", bg: "#110e0c", surface: "#1c1714", accent: "#f59e0b", text: "#f5f0eb", muted: "#a89f96", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Sunset Copper", bg: "#130f0e", surface: "#201917", accent: "#f97316", text: "#fff7ed", muted: "#b59d92", mode: "obsidian", accent_auto: false },
+    ThemePreset { name: "Clean Snow", bg: "#eef1f6", surface: "#ffffff", accent: "#2563eb", text: "#0f172a", muted: "#475569", mode: "frosted_light", accent_auto: false },
+    ThemePreset { name: "Warm Paper", bg: "#f4f0e8", surface: "#fffdf9", accent: "#b45309", text: "#1c1917", muted: "#57534e", mode: "frosted_light", accent_auto: false },
 ];
 
 pub const LOADER_STYLES: &[(&str, &str, &str)] = &[
