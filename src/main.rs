@@ -1697,27 +1697,87 @@ impl eframe::App for LiquidYtmApp {
             if !open { self.create_pl_open = false; }
         }
 
-        // Add Track to Playlist Modal
+        // Add Track to Playlist Modal (Shows BOTH synced YouTube Music playlists AND Local playlists!)
         if let Some(track) = self.add_track_modal.clone() {
             let mut open = true;
-            egui::Window::new(format!("Add \"{}\" to Playlist", truncate_chars(&track.title, 22)))
+            egui::Window::new(format!("Add \"{}\" to Playlist", truncate_chars(&track.title, 26)))
                 .collapsible(false)
                 .resizable(false)
+                .default_width(340.0)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    if self.local_playlists.is_empty() {
-                        ui.label("No local playlists yet. Create one first!");
-                    }
-                    let pls = self.local_playlists.clone();
-                    for pl in pls {
-                        if pill_button(ui, Some(Icon::ListMusic), &format!("{} ({} songs)", pl.title, pl.track_count), false, pal).clicked() {
-                            let _ = self.backend.db.add_track_to_local_playlist(&pl.id, &track);
-                            self.backend.fetch_libraries();
-                            self.toast(format!("Added to {}", pl.title), now);
-                            self.add_track_modal = None;
+                    ui.set_min_width(320.0);
+                    let remotes: Vec<_> = self
+                        .remote_playlists
+                        .iter()
+                        .filter(|p| p.id != "LM" && p.id != "VLLM")
+                        .cloned()
+                        .collect();
+                    let locals = self.local_playlists.clone();
+
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        if !remotes.is_empty() {
+                            ui.label(RichText::new("YOUTUBE MUSIC PLAYLISTS").size(10.5).color(pal.text_muted));
+                            ui.add_space(4.0);
+                            for pl in remotes {
+                                let tex = self.art.get_or_request(&pl.thumbnail, false, self.backend.rt.handle(), &self.backend.tx, ctx);
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(r, CornerRadius::same(8), pal.card_hover);
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                paint_artwork(ui.painter(), Rect::from_min_size(Pos2::new(r.left() + 6.0, r.center().y - 16.0), Vec2::splat(32.0)), tex, false, pal);
+                                ui.painter().text(Pos2::new(r.left() + 46.0, r.top() + 15.0), egui::Align2::LEFT_CENTER, truncate_chars(&pl.title, 30), FontId::proportional(13.0), pal.text);
+                                ui.painter().text(Pos2::new(r.left() + 46.0, r.top() + 31.0), egui::Align2::LEFT_CENTER, truncate_chars(&pl.subtitle, 34), FontId::proportional(11.0), pal.text_muted);
+                                if resp.clicked() {
+                                    self.backend.add_to_remote_playlist(pl.id, pl.title, track.video_id.clone());
+                                    self.add_track_modal = None;
+                                }
+                            }
+                            ui.add_space(10.0);
                         }
-                    }
+
+                        if !locals.is_empty() {
+                            ui.label(RichText::new("LOCAL PLAYLISTS").size(10.5).color(pal.text_muted));
+                            ui.add_space(4.0);
+                            for pl in locals {
+                                let tex = pl.thumbnail.as_deref().and_then(|u| self.art.get_or_request(u, false, self.backend.rt.handle(), &self.backend.tx, ctx));
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(r, CornerRadius::same(8), pal.card_hover);
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                paint_artwork(ui.painter(), Rect::from_min_size(Pos2::new(r.left() + 6.0, r.center().y - 16.0), Vec2::splat(32.0)), tex, false, pal);
+                                ui.painter().text(Pos2::new(r.left() + 46.0, r.top() + 15.0), egui::Align2::LEFT_CENTER, truncate_chars(&pl.title, 30), FontId::proportional(13.0), pal.text);
+                                ui.painter().text(Pos2::new(r.left() + 46.0, r.top() + 31.0), egui::Align2::LEFT_CENTER, format!("Local • {} songs", pl.track_count), FontId::proportional(11.0), pal.text_muted);
+                                if resp.clicked() {
+                                    let _ = self.backend.db.add_track_to_local_playlist(&pl.id, &track);
+                                    self.backend.fetch_libraries();
+                                    self.toast(format!("Added to {}", pl.title), now);
+                                    self.add_track_modal = None;
+                                }
+                            }
+                            ui.add_space(8.0);
+                        }
+
+                        if self.remote_playlists.is_empty() && self.local_playlists.is_empty() {
+                            ui.label(RichText::new("No playlists found yet. Sync your library or create a new playlist:").size(12.5).color(pal.text_muted));
+                            ui.add_space(8.0);
+                        }
+                    });
+
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if pill_button(ui, Some(Icon::Plus), "New Local Playlist", true, pal).clicked() {
+                            self.add_track_modal = None;
+                            self.create_pl_open = true;
+                        }
+                        if pill_button(ui, Some(Icon::Refresh), "Refresh Playlists", false, pal).clicked() {
+                            self.backend.fetch_libraries();
+                        }
+                    });
                 });
             if !open { self.add_track_modal = None; }
         }

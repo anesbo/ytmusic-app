@@ -1096,6 +1096,20 @@ impl NativeBackend {
         });
     }
 
+    pub fn add_to_remote_playlist(self: &Arc<Self>, playlist_id: String, playlist_title: String, video_id: String) {
+        let b = Arc::clone(self);
+        self.rt.spawn(async move {
+            let clean_id = playlist_id.strip_prefix("VL").unwrap_or(&playlist_id);
+            match b.innertube.add_to_remote_playlist(clean_id, &video_id).await {
+                Ok(()) => {
+                    b.emit(UiEvent::Toast(format!("Added to YouTube playlist \"{playlist_title}\"")));
+                    b.fetch_libraries();
+                }
+                Err(e) => b.emit(UiEvent::Toast(format!("Could not add to \"{playlist_title}\": {e}"))),
+            }
+        });
+    }
+
     pub fn rate_track(self: &Arc<Self>, track: Track, rating: String) {
         let b = Arc::clone(self);
         self.rt.spawn(async move {
