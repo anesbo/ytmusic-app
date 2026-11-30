@@ -418,9 +418,10 @@ pub fn horizontal_carousel(
 
     let (outer_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, row_height), Sense::hover());
     let is_visible = ui.is_rect_visible(outer_rect);
+    let is_focused = ui.ctx().input(|i| i.focused);
     let pointer_inside = ui.input(|i| i.pointer.hover_pos().map(|p| outer_rect.contains(p)).unwrap_or(false));
 
-    if is_visible && auto_scroll && !eco_mode && max_scroll > 12.0 && !pointer_inside && now >= st.pause_until {
+    if is_visible && is_focused && auto_scroll && !eco_mode && max_scroll > 12.0 && !pointer_inside && now >= st.pause_until {
         let speed = 22.0;
         st.target += speed * dt * st.dir;
         if st.target >= max_scroll {
@@ -433,7 +434,7 @@ pub fn horizontal_carousel(
             st.pause_until = now + 1.8;
         }
         st.offset = st.target;
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
     } else if is_visible {
         let diff = st.target - st.offset;
         if diff.abs() > 0.5 {

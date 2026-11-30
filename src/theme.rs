@@ -433,7 +433,7 @@ fn paint_arc(painter: &egui::Painter, center: Pos2, radius: f32, start: f32, end
 pub fn paint_mini_eq(ui: &mut egui::Ui, size: Vec2, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let t = ui.input(|i| i.time) as f32;
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(90));
     let bar_w = (size.x - 4.0) / 3.0;
     for i in 0..3 {
         let phase = t * 5.0 + i as f32 * 1.4;

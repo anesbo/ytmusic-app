@@ -782,8 +782,19 @@ impl eframe::App for LiquidYtmApp {
         self.process_events(ctx, now);
 
         self.snap = self.backend.snapshot();
-        if self.snap.is_playing || self.snap.is_loading {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let win_focused = ctx.input(|i| i.focused);
+        let win_minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        if self.snap.is_loading {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        } else if self.snap.is_playing {
+            let interval_ms = if win_minimized && !self.island_open && !self.mini_player_open && !self.lyrics_overlay_open {
+                500
+            } else if win_focused || self.island_open || self.mini_player_open || self.lyrics_overlay_open {
+                250
+            } else {
+                500
+            };
+            ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
         }
 
         // Gapless preloading of next track after 6 seconds of playback
@@ -1040,9 +1051,12 @@ impl eframe::App for LiquidYtmApp {
             }
         }
 
-        // Skip rendering the hidden main window while tucked into Dynamic Island (keeps CPU minimal & Island smooth!)
-        if self.main_hidden_for_island {
-            ctx.request_repaint_after(std::time::Duration::from_millis(45));
+        // Skip rendering the main UI while minimized/hidden (keeps background CPU near 0%!)
+        if self.main_hidden_for_island || win_minimized {
+            if self.island_open || self.mini_player_open || self.lyrics_overlay_open {
+                let dt_ms = if self.island_expanded { 40 } else { 250 };
+                ctx.request_repaint_after(std::time::Duration::from_millis(dt_ms));
+            }
             return;
         }
 

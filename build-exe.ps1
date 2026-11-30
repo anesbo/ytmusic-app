@@ -1,6 +1,6 @@
-# Builds 100% Pure-Rust Native GPU LiquidYTM (dist-exe\LiquidYTM.exe — ZERO Edge WebView2!)
+﻿# Builds 100% Pure-Rust Native GPU LiquidYTM (dist-exe\LiquidYTM.exe — ZERO Edge WebView2!)
 param(
-    [switch]$Release
+    [switch]$DebugBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,13 +19,13 @@ foreach ($dir in $mingw64Candidates) {
     }
 }
 
-$profile = if ($Release) { "release" } else { "debug" }
+$profile = if ($DebugBuild) { "debug" } else { "release" }
 Write-Host "Building 100% Pure-Rust Native LiquidYTM ($profile, ZERO WebView2)..." -ForegroundColor Cyan
 
-if ($Release) {
-    cargo build --release
-} else {
+if ($DebugBuild) {
     cargo build
+} else {
+    cargo build --release
 }
 
 $outDir = Join-Path $env:CARGO_TARGET_DIR $profile
