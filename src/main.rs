@@ -1095,7 +1095,13 @@ impl eframe::App for LiquidYtmApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         if icon_button(ui, Icon::Close, 28.0, false, Color32::from_rgb(244, 63, 94), pal.text_muted, Color32::from_rgba_unmultiplied(225, 29, 72, 180), "Close").clicked() {
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                            if self.settings.mini_player_on_close {
+                                self.island_open = true;
+                                self.main_hidden_for_island = true;
+                                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                            } else {
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
                         }
                         if icon_button(ui, if self.is_maximized { Icon::Restore } else { Icon::Maximize }, 28.0, false, pal.accent, pal.text_muted, hov_bg, "Maximize").clicked() {
                             self.is_maximized = !self.is_maximized;
@@ -1701,6 +1707,13 @@ impl eframe::App for LiquidYtmApp {
                 });
         }
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.backend.main_hwnd.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.backend.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.backend.audio.stop();
+        cleanup_single_instance();
+    }
 }
 
 fn load_app_icon() -> Option<egui::IconData> {
@@ -1735,9 +1748,11 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let res = eframe::run_native(
         "LiquidYTM",
         options,
         Box::new(move |cc| Ok(Box::new(LiquidYtmApp::new(cc, backend)))),
-    )
+    );
+    cleanup_single_instance();
+    std::process::exit(if res.is_ok() { 0 } else { 1 });
 }

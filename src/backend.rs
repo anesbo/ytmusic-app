@@ -182,8 +182,25 @@ pub fn find_own_main_hwnd() -> isize {
 }
 
 #[cfg(target_os = "windows")]
-pub fn wake_native_hwnd(hwnd: isize) {
+pub fn is_valid_native_hwnd(hwnd: isize) -> bool {
     if hwnd == 0 {
+        return false;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsWindow(hwnd: isize) -> i32;
+    }
+    unsafe { IsWindow(hwnd) != 0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_valid_native_hwnd(hwnd: isize) -> bool {
+    hwnd != 0
+}
+
+#[cfg(target_os = "windows")]
+pub fn wake_native_hwnd(hwnd: isize) {
+    if !is_valid_native_hwnd(hwnd) {
         return;
     }
     #[link(name = "user32")]
@@ -197,8 +214,6 @@ pub fn wake_native_hwnd(hwnd: isize) {
         // SW_SHOW = 5, SW_RESTORE = 9
         ShowWindow(hwnd, 5);
         if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, 9);
-        } else {
             ShowWindow(hwnd, 9);
         }
         BringWindowToTop(hwnd);
@@ -500,13 +515,11 @@ impl NativeBackend {
                     if let Ok(n) = s.read(&mut buf) {
                         if buf[..n].starts_with(b"LIQUIDYTM_SHOW") {
                             let mut h = hwnd_si.load(Ordering::Relaxed);
-                            if h == 0 {
+                            if !is_valid_native_hwnd(h) {
                                 h = find_own_main_hwnd();
-                                if h != 0 {
-                                    hwnd_si.store(h, Ordering::Relaxed);
-                                }
+                                hwnd_si.store(h, Ordering::Relaxed);
                             }
-                            if h != 0 {
+                            if is_valid_native_hwnd(h) {
                                 wake_native_hwnd(h);
                                 let _ = s.write_all(b"OK");
                                 let _ = s.flush();
@@ -514,6 +527,9 @@ impl NativeBackend {
                                 if let Some(c) = ctx_si.read().unwrap().as_ref() {
                                     c.request_repaint();
                                 }
+                            } else {
+                                // Window is already gone — never block a new launch!
+                                cleanup_single_instance();
                             }
                         }
                     }
