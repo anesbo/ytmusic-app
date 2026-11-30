@@ -1122,131 +1122,137 @@ pub fn show_stats_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, stats: Option<&Liste
 
 fn render_top_tracks_card(ui: &mut Ui, vctx: &mut ViewCtx<'_>, st: &ListeningStats, width: f32, limit: usize) {
     let max_plays = st.top_tracks.first().map(|t| t.play_count).unwrap_or(1).max(1);
+    let inner_w = (width - 34.0).max(180.0);
     egui::Frame::NONE
         .fill(vctx.pal.card)
         .stroke(Stroke::new(1.0_f32, vctx.pal.border))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
-            let inner_w = (width - 34.0).max(220.0);
-            ui.set_width(inner_w);
-            ui.label(RichText::new("Top Tracks").size(15.5).strong());
-            ui.add_space(8.0);
-            if st.top_tracks.is_empty() {
-                ui.label(RichText::new("No tracks played yet.").color(vctx.pal.text_muted));
-                return;
-            }
-            for (i, item) in st.top_tracks.iter().take(limit).enumerate() {
-                let tex = vctx.tex(&item.track.thumbnail, false);
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(inner_w, 48.0), Sense::click());
-                let pclip = ui.clip_rect();
-                let rp = ui.painter().with_clip_rect(r.intersect(pclip));
-                if resp.hovered() {
-                    rp.rect_filled(r, CornerRadius::same(8), vctx.pal.card_hover);
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            ui.vertical(|ui| {
+                ui.set_width(inner_w);
+                ui.label(RichText::new("Top Tracks").size(15.5).strong());
+                ui.add_space(8.0);
+                if st.top_tracks.is_empty() {
+                    ui.label(RichText::new("No tracks played yet.").color(vctx.pal.text_muted));
+                    return;
                 }
-                rp.text(Pos2::new(r.left() + 14.0, r.center().y), egui::Align2::CENTER_CENTER, format!("#{}", i + 1), FontId::proportional(12.5), if i < 3 { vctx.pal.accent } else { vctx.pal.text_muted });
-                let ar = Rect::from_min_size(Pos2::new(r.left() + 30.0, r.center().y - 18.0), Vec2::splat(36.0));
-                paint_artwork(&rp, ar, tex, false, vctx.pal);
-                let text_left = ar.right() + 10.0;
-                let count_w = 64.0;
-                let tclip = rp.with_clip_rect(Rect::from_min_max(Pos2::new(text_left, r.top()), Pos2::new(r.right() - count_w, r.bottom())).intersect(pclip));
-                tclip.text(Pos2::new(text_left, r.top() + 15.0), egui::Align2::LEFT_CENTER, &item.track.title, FontId::proportional(13.0), vctx.pal.text);
-                tclip.text(Pos2::new(text_left, r.top() + 32.0), egui::Align2::LEFT_CENTER, &item.track.artist, FontId::proportional(11.5), vctx.pal.text_muted);
-                let frac = (item.play_count as f32 / max_plays as f32).clamp(0.08, 1.0);
-                let bar_w = ((r.right() - count_w - text_left).max(40.0)) * frac;
-                rp.rect_filled(Rect::from_min_size(Pos2::new(text_left, r.bottom() - 4.0), Vec2::new(bar_w, 2.5)), CornerRadius::same(2), with_alpha(vctx.pal.accent, 145));
-                rp.text(Pos2::new(r.right() - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{} plays", item.play_count), FontId::proportional(11.5), vctx.pal.text_muted);
-                if resp.clicked() {
-                    let list: Vec<Track> = st.top_tracks.iter().map(|x| x.track.clone()).collect();
-                    vctx.actions.push(ViewAction::PlayTrack(item.track.clone(), Some(list)));
+                for (i, item) in st.top_tracks.iter().take(limit).enumerate() {
+                    let tex = vctx.tex(&item.track.thumbnail, false);
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(inner_w, 48.0), Sense::click());
+                    let pclip = ui.clip_rect();
+                    let rp = ui.painter().with_clip_rect(r.intersect(pclip));
+                    if resp.hovered() {
+                        rp.rect_filled(r, CornerRadius::same(8), vctx.pal.card_hover);
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    rp.text(Pos2::new(r.left() + 14.0, r.center().y), egui::Align2::CENTER_CENTER, format!("#{}", i + 1), FontId::proportional(12.5), if i < 3 { vctx.pal.accent } else { vctx.pal.text_muted });
+                    let ar = Rect::from_min_size(Pos2::new(r.left() + 30.0, r.center().y - 18.0), Vec2::splat(36.0));
+                    paint_artwork(&rp, ar, tex, false, vctx.pal);
+                    let text_left = ar.right() + 10.0;
+                    let count_w = 64.0;
+                    let tclip = rp.with_clip_rect(Rect::from_min_max(Pos2::new(text_left, r.top()), Pos2::new(r.right() - count_w, r.bottom())).intersect(pclip));
+                    tclip.text(Pos2::new(text_left, r.top() + 15.0), egui::Align2::LEFT_CENTER, &item.track.title, FontId::proportional(13.0), vctx.pal.text);
+                    tclip.text(Pos2::new(text_left, r.top() + 32.0), egui::Align2::LEFT_CENTER, &item.track.artist, FontId::proportional(11.5), vctx.pal.text_muted);
+                    let frac = (item.play_count as f32 / max_plays as f32).clamp(0.08, 1.0);
+                    let bar_w = ((r.right() - count_w - text_left).max(40.0)) * frac;
+                    rp.rect_filled(Rect::from_min_size(Pos2::new(text_left, r.bottom() - 4.0), Vec2::new(bar_w, 2.5)), CornerRadius::same(2), with_alpha(vctx.pal.accent, 145));
+                    rp.text(Pos2::new(r.right() - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{} plays", item.play_count), FontId::proportional(11.5), vctx.pal.text_muted);
+                    if resp.clicked() {
+                        let list: Vec<Track> = st.top_tracks.iter().map(|x| x.track.clone()).collect();
+                        vctx.actions.push(ViewAction::PlayTrack(item.track.clone(), Some(list)));
+                    }
                 }
-            }
+            });
         });
 }
 
 fn render_top_artists_card(ui: &mut Ui, vctx: &mut ViewCtx<'_>, st: &ListeningStats, width: f32, limit: usize) {
     let max_plays = st.top_artists.first().map(|a| a.play_count).unwrap_or(1).max(1);
+    let inner_w = (width - 34.0).max(180.0);
     egui::Frame::NONE
         .fill(vctx.pal.card)
         .stroke(Stroke::new(1.0_f32, vctx.pal.border))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
-            let inner_w = (width - 34.0).max(220.0);
-            ui.set_width(inner_w);
-            ui.label(RichText::new("Top Artists").size(15.5).strong());
-            ui.add_space(8.0);
-            if st.top_artists.is_empty() {
-                ui.label(RichText::new("No artists played yet.").color(vctx.pal.text_muted));
-                return;
-            }
-            for (i, a) in st.top_artists.iter().take(limit).enumerate() {
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(inner_w, 48.0), Sense::click());
-                let pclip = ui.clip_rect();
-                let rp = ui.painter().with_clip_rect(r.intersect(pclip));
-                if resp.hovered() {
-                    rp.rect_filled(r, CornerRadius::same(8), vctx.pal.card_hover);
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            ui.vertical(|ui| {
+                ui.set_width(inner_w);
+                ui.label(RichText::new("Top Artists").size(15.5).strong());
+                ui.add_space(8.0);
+                if st.top_artists.is_empty() {
+                    ui.label(RichText::new("No artists played yet.").color(vctx.pal.text_muted));
+                    return;
                 }
-                rp.text(Pos2::new(r.left() + 14.0, r.center().y), egui::Align2::CENTER_CENTER, format!("#{}", i + 1), FontId::proportional(12.5), if i < 3 { vctx.pal.accent } else { vctx.pal.text_muted });
-                let text_left = r.left() + 34.0;
-                let right_w = 104.0;
-                let tclip = rp.with_clip_rect(Rect::from_min_max(Pos2::new(text_left, r.top()), Pos2::new(r.right() - right_w, r.bottom())).intersect(pclip));
-                tclip.text(Pos2::new(text_left, r.top() + 18.0), egui::Align2::LEFT_CENTER, &a.artist, FontId::proportional(13.5), vctx.pal.text);
-                let frac = (a.play_count as f32 / max_plays as f32).clamp(0.08, 1.0);
-                let bar_w = ((r.right() - right_w - text_left).max(40.0)) * frac;
-                rp.rect_filled(Rect::from_min_size(Pos2::new(text_left, r.top() + 34.0), Vec2::new(bar_w, 3.5)), CornerRadius::same(2), vctx.pal.accent);
-                rp.text(Pos2::new(r.right() - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{} plays • {}m", a.play_count, a.total_secs / 60), FontId::proportional(11.5), vctx.pal.text_muted);
-                if resp.clicked() {
-                    if let Some(aid) = &a.artist_id {
-                        vctx.actions.push(ViewAction::Navigate(Route::Artist { browse_id: aid.clone() }));
-                    } else {
-                        vctx.actions.push(ViewAction::Navigate(Route::Search { query: a.artist.clone(), filter: "all".to_string() }));
+                for (i, a) in st.top_artists.iter().take(limit).enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(inner_w, 48.0), Sense::click());
+                    let pclip = ui.clip_rect();
+                    let rp = ui.painter().with_clip_rect(r.intersect(pclip));
+                    if resp.hovered() {
+                        rp.rect_filled(r, CornerRadius::same(8), vctx.pal.card_hover);
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    rp.text(Pos2::new(r.left() + 14.0, r.center().y), egui::Align2::CENTER_CENTER, format!("#{}", i + 1), FontId::proportional(12.5), if i < 3 { vctx.pal.accent } else { vctx.pal.text_muted });
+                    let text_left = r.left() + 34.0;
+                    let right_w = 104.0;
+                    let tclip = rp.with_clip_rect(Rect::from_min_max(Pos2::new(text_left, r.top()), Pos2::new(r.right() - right_w, r.bottom())).intersect(pclip));
+                    tclip.text(Pos2::new(text_left, r.top() + 18.0), egui::Align2::LEFT_CENTER, &a.artist, FontId::proportional(13.5), vctx.pal.text);
+                    let frac = (a.play_count as f32 / max_plays as f32).clamp(0.08, 1.0);
+                    let bar_w = ((r.right() - right_w - text_left).max(40.0)) * frac;
+                    rp.rect_filled(Rect::from_min_size(Pos2::new(text_left, r.top() + 34.0), Vec2::new(bar_w, 3.5)), CornerRadius::same(2), vctx.pal.accent);
+                    rp.text(Pos2::new(r.right() - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{} plays • {}m", a.play_count, a.total_secs / 60), FontId::proportional(11.5), vctx.pal.text_muted);
+                    if resp.clicked() {
+                        if let Some(aid) = &a.artist_id {
+                            vctx.actions.push(ViewAction::Navigate(Route::Artist { browse_id: aid.clone() }));
+                        } else {
+                            vctx.actions.push(ViewAction::Navigate(Route::Search { query: a.artist.clone(), filter: "all".to_string() }));
+                        }
                     }
                 }
-            }
+            });
         });
 }
 
 fn draw_bar_chart_card(ui: &mut Ui, title: &str, data: &[(&str, u64)], bar_col: Color32, card_w: f32, pal: Palette) {
+    let inner_w = (card_w - 34.0).max(160.0);
     egui::Frame::NONE
         .fill(pal.card)
         .stroke(Stroke::new(1.0_f32, pal.border))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
-            let inner_w = (card_w - 34.0).max(160.0);
-            ui.set_width(inner_w);
-            ui.label(RichText::new(title).size(14.5).strong());
-            ui.add_space(10.0);
-            let max_v = data.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, 126.0), Sense::hover());
-            let pclip = ui.clip_rect();
-            let rp = ui.painter().with_clip_rect(rect.intersect(pclip));
-            let n = data.len().max(1);
-            let slot_w = rect.width() / n as f32;
-            let chart_bottom = rect.bottom() - 22.0;
-            rp.hline(rect.left()..=rect.right(), chart_bottom, Stroke::new(1.0_f32, pal.border));
-            for (i, (lbl, v)) in data.iter().enumerate() {
-                let h = if *v == 0 { 3.0 } else { (rect.height() - 32.0) * (*v as f32 / max_v as f32).max(0.08) };
-                let x = rect.left() + i as f32 * slot_w + slot_w * 0.16;
-                let w = (slot_w * 0.68).max(3.5);
-                let br = Rect::from_min_max(Pos2::new(x, chart_bottom - h), Pos2::new(x + w, chart_bottom));
-                let hovered = ui.rect_contains_pointer(Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(x + w, rect.bottom())));
-                let fill = if *v > 0 {
-                    if hovered { blend_color(bar_col, Color32::WHITE, 0.25) } else { bar_col }
-                } else {
-                    with_alpha(pal.text_muted, 35)
-                };
-                rp.rect_filled(br, CornerRadius::same(3), fill);
-                if hovered && *v > 0 {
-                    rp.text(Pos2::new(br.center().x, (br.top() - 9.0).max(rect.top() + 6.0)), egui::Align2::CENTER_CENTER, format!("{v}"), FontId::proportional(10.5), Color32::WHITE);
+            ui.vertical(|ui| {
+                ui.set_width(inner_w);
+                ui.label(RichText::new(title).size(14.5).strong());
+                ui.add_space(10.0);
+                let max_v = data.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, 126.0), Sense::hover());
+                let pclip = ui.clip_rect();
+                let rp = ui.painter().with_clip_rect(rect.intersect(pclip));
+                let n = data.len().max(1);
+                let slot_w = rect.width() / n as f32;
+                let chart_bottom = rect.bottom() - 22.0;
+                rp.hline(rect.left()..=rect.right(), chart_bottom, Stroke::new(1.0_f32, pal.border));
+                for (i, (lbl, v)) in data.iter().enumerate() {
+                    let h = if *v == 0 { 3.0 } else { (rect.height() - 32.0) * (*v as f32 / max_v as f32).max(0.08) };
+                    let x = rect.left() + i as f32 * slot_w + slot_w * 0.16;
+                    let w = (slot_w * 0.68).max(3.5);
+                    let br = Rect::from_min_max(Pos2::new(x, chart_bottom - h), Pos2::new(x + w, chart_bottom));
+                    let hovered = ui.rect_contains_pointer(Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(x + w, rect.bottom())));
+                    let fill = if *v > 0 {
+                        if hovered { blend_color(bar_col, Color32::WHITE, 0.25) } else { bar_col }
+                    } else {
+                        with_alpha(pal.text_muted, 35)
+                    };
+                    rp.rect_filled(br, CornerRadius::same(3), fill);
+                    if hovered && *v > 0 {
+                        rp.text(Pos2::new(br.center().x, (br.top() - 9.0).max(rect.top() + 6.0)), egui::Align2::CENTER_CENTER, format!("{v}"), FontId::proportional(10.5), Color32::WHITE);
+                    }
+                    if !lbl.is_empty() {
+                        rp.text(Pos2::new(x + w * 0.5, rect.bottom() - 8.0), egui::Align2::CENTER_CENTER, lbl, FontId::proportional(10.5), pal.text_muted);
+                    }
                 }
-                if !lbl.is_empty() {
-                    rp.text(Pos2::new(x + w * 0.5, rect.bottom() - 8.0), egui::Align2::CENTER_CENTER, lbl, FontId::proportional(10.5), pal.text_muted);
-                }
-            }
+            });
         });
 }
 
