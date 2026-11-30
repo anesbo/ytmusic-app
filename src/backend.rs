@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -54,6 +54,7 @@ pub enum UiEvent {
     CacheStatsLoaded(CacheStats),
     UpdateChecked(Result<AppUpdateInfo, String>),
     ArtworkLoaded { url: String, rounded: ColorImage, circle: ColorImage, palette: (Color32, Color32, Color32, Color32) },
+    ArtworkFailed(String),
     WallpaperLoaded(ColorImage),
     TrackEnded,
     WakeMainWindow,
@@ -103,6 +104,111 @@ pub fn acquire_single_instance() -> SingleInstanceGuard {
     SingleInstanceGuard::Unavailable
 }
 
+pub fn cleanup_single_instance() {
+    let addr_file = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("LiquidYTM")
+        .join("instance.addr");
+    let _ = std::fs::remove_file(addr_file);
+}
+
+#[cfg(target_os = "windows")]
+pub fn primary_screen_width() -> f32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(n_index: i32) -> i32;
+    }
+    let w = unsafe { GetSystemMetrics(0) };
+    if w > 320 { w as f32 } else { 1920.0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn primary_screen_width() -> f32 {
+    1920.0
+}
+
+#[cfg(target_os = "windows")]
+pub fn find_own_main_hwnd() -> isize {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+        fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+    }
+
+    struct SearchState {
+        my_pid: u32,
+        found: isize,
+    }
+    extern "system" fn enum_cb(hwnd: isize, lparam: isize) -> i32 {
+        unsafe {
+            let st = &mut *(lparam as *mut SearchState);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == st.my_pid {
+                let mut buf = [0u16; 64];
+                let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                if len > 0 {
+                    let title = String::from_utf16_lossy(&buf[..len as usize]);
+                    if title == "LiquidYTM" {
+                        st.found = hwnd;
+                        return 0;
+                    }
+                }
+            }
+        }
+        1
+    }
+
+    let mut st = SearchState {
+        my_pid: unsafe { GetCurrentProcessId() },
+        found: 0,
+    };
+    unsafe {
+        let ptr = (&mut st as *mut SearchState as *mut c_void) as isize;
+        EnumWindows(enum_cb, ptr);
+    }
+    st.found
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn find_own_main_hwnd() -> isize {
+    0
+}
+
+#[cfg(target_os = "windows")]
+pub fn wake_native_hwnd(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+    }
+    unsafe {
+        // SW_SHOW = 5, SW_RESTORE = 9
+        ShowWindow(hwnd, 5);
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, 9);
+        } else {
+            ShowWindow(hwnd, 9);
+        }
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn wake_native_hwnd(_hwnd: isize) {}
+
 /// Applies silky anti-aliased SDF rounded-rect or circle alpha mask directly on decoded RGBA pixels!
 fn mask_rounded_image(rgba: &image::RgbaImage, circle: bool) -> ColorImage {
     let w = rgba.width() as usize;
@@ -147,6 +253,7 @@ pub struct ArtworkCache {
     items: HashMap<String, CachedArt>,
     order: VecDeque<String>,
     in_flight: HashSet<String>,
+    failed: HashSet<String>,
     max_entries: usize,
     http: reqwest::Client,
     pub wallpaper_tex: Option<egui::TextureHandle>,
@@ -159,7 +266,8 @@ impl ArtworkCache {
             items: HashMap::new(),
             order: VecDeque::new(),
             in_flight: HashSet::new(),
-            max_entries: 160,
+            failed: HashSet::new(),
+            max_entries: 1200,
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(12))
                 .build()
@@ -178,40 +286,50 @@ impl ArtworkCache {
         egui_ctx: &egui::Context,
     ) -> Option<egui::TextureId> {
         let clean = url.trim();
-        if clean.is_empty() {
+        if clean.is_empty() || self.failed.contains(clean) {
             return None;
         }
         if let Some(entry) = self.items.get(clean) {
             return Some(if circle { entry.circle.id() } else { entry.rounded.id() });
         }
-        if !self.in_flight.contains(clean) {
+        if !self.in_flight.contains(clean) && self.in_flight.len() < 12 {
             self.in_flight.insert(clean.to_string());
             let http = self.http.clone();
             let u = clean.to_string();
             let tx = tx.clone();
             let ctx = egui_ctx.clone();
             rt.spawn(async move {
+                let mut ok = false;
                 if let Ok(resp) = http.get(&u).send().await {
                     if let Ok(bytes) = resp.bytes().await {
                         if let Ok(dyn_img) = image::load_from_memory(&bytes) {
-                            let sq = dyn_img.resize_to_fill(220, 220, image::imageops::FilterType::Triangle);
+                            let sq = dyn_img.resize_to_fill(160, 160, image::imageops::FilterType::Triangle);
                             let rgba = sq.to_rgba8();
                             let rounded = mask_rounded_image(&rgba, false);
                             let circle_img = mask_rounded_image(&rgba, true);
                             let palette = extract_artwork_palette(&rounded);
                             let _ = tx.send(UiEvent::ArtworkLoaded {
-                                url: u,
+                                url: u.clone(),
                                 rounded,
                                 circle: circle_img,
                                 palette,
                             });
-                            ctx.request_repaint();
+                            ok = true;
                         }
                     }
                 }
+                if !ok {
+                    let _ = tx.send(UiEvent::ArtworkFailed(u));
+                }
+                ctx.request_repaint();
             });
         }
         None
+    }
+
+    pub fn mark_failed(&mut self, url: String) {
+        self.in_flight.remove(&url);
+        self.failed.insert(url);
     }
 
     pub fn palette_for(&self, url: &str) -> Option<(Color32, Color32, Color32, Color32)> {
@@ -289,6 +407,7 @@ pub struct NativeBackend {
     pub tx: Sender<UiEvent>,
     pub rx: Mutex<Option<Receiver<UiEvent>>>,
     pub repaint_ctx: Arc<RwLock<Option<egui::Context>>>,
+    pub main_hwnd: Arc<AtomicIsize>,
     pub shutdown: Arc<AtomicBool>,
 }
 
@@ -325,6 +444,7 @@ impl NativeBackend {
 
         let (tx, rx) = mpsc::channel::<UiEvent>();
         let repaint_ctx: Arc<RwLock<Option<egui::Context>>> = Arc::new(RwLock::new(None));
+        let main_hwnd = Arc::new(AtomicIsize::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
 
         let tx_end = tx.clone();
@@ -339,6 +459,7 @@ impl NativeBackend {
         if let Some(l) = listener {
             let tx_si = tx.clone();
             let ctx_si = repaint_ctx.clone();
+            let hwnd_si = main_hwnd.clone();
             std::thread::spawn(move || {
                 use std::io::{Read, Write};
                 for stream in l.incoming().flatten() {
@@ -347,11 +468,21 @@ impl NativeBackend {
                     let mut buf = [0u8; 32];
                     if let Ok(n) = s.read(&mut buf) {
                         if buf[..n].starts_with(b"LIQUIDYTM_SHOW") {
-                            let _ = s.write_all(b"OK");
-                            let _ = s.flush();
-                            let _ = tx_si.send(UiEvent::WakeMainWindow);
-                            if let Some(c) = ctx_si.read().unwrap().as_ref() {
-                                c.request_repaint();
+                            let mut h = hwnd_si.load(Ordering::Relaxed);
+                            if h == 0 {
+                                h = find_own_main_hwnd();
+                                if h != 0 {
+                                    hwnd_si.store(h, Ordering::Relaxed);
+                                }
+                            }
+                            if h != 0 {
+                                wake_native_hwnd(h);
+                                let _ = s.write_all(b"OK");
+                                let _ = s.flush();
+                                let _ = tx_si.send(UiEvent::WakeMainWindow);
+                                if let Some(c) = ctx_si.read().unwrap().as_ref() {
+                                    c.request_repaint();
+                                }
                             }
                         }
                     }
@@ -403,6 +534,7 @@ impl NativeBackend {
             tx,
             rx: Mutex::new(Some(rx)),
             repaint_ctx,
+            main_hwnd,
             shutdown,
         }))
     }

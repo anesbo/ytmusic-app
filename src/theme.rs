@@ -222,6 +222,14 @@ pub fn palette_from_settings(g: &GlassSettings, adaptive: Option<(Color32, Color
 }
 
 pub fn apply_egui_style(ctx: &egui::Context, pal: Palette, ui_scale: u32) {
+    let style_key = (pal.bg, pal.surface, pal.accent, pal.text, pal.is_light, ui_scale);
+    let key_id = egui::Id::new("applied_theme_style_key");
+    let same = ctx.data(|d| d.get_temp::<(Color32, Color32, Color32, Color32, bool, u32)>(key_id)) == Some(style_key);
+    if same {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key_id, style_key));
+
     let mut visuals = if pal.is_light { egui::Visuals::light() } else { egui::Visuals::dark() };
     visuals.window_fill = pal.surface;
     visuals.panel_fill = pal.bg;
@@ -388,7 +396,7 @@ pub fn paint_app_loader(ui: &mut egui::Ui, size: f32, style: &str, color: Color3
     let t = ui.input(|i| i.time) as f32;
     let c = rect.center();
     let r = size * 0.39;
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 
     match style {
         "bars" => {
@@ -469,7 +477,7 @@ fn paint_arc(painter: &egui::Painter, center: Pos2, radius: f32, start: f32, end
 pub fn paint_mini_eq(ui: &mut egui::Ui, size: Vec2, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let t = ui.input(|i| i.time) as f32;
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     let bar_w = (size.x - 4.0) / 3.0;
     for i in 0..3 {
         let phase = t * 5.0 + i as f32 * 1.4;

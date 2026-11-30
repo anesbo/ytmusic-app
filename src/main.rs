@@ -29,7 +29,10 @@ use egui::{
     ViewportCommand,
 };
 
-use crate::backend::{acquire_single_instance, ArtworkCache, NativeBackend, SingleInstanceGuard, UiEvent};
+use crate::backend::{
+    acquire_single_instance, cleanup_single_instance, find_own_main_hwnd, wake_native_hwnd,
+    ArtworkCache, NativeBackend, SingleInstanceGuard, UiEvent,
+};
 use crate::data::TASTE_VIBES;
 use crate::icons::{icon_button, paint_icon, Icon};
 use crate::models::{
@@ -579,6 +582,9 @@ impl LiquidYtmApp {
                 UiEvent::ArtworkLoaded { url, rounded, circle, palette } => {
                     self.art.insert(ctx, url, rounded, circle, palette);
                 }
+                UiEvent::ArtworkFailed(url) => {
+                    self.art.mark_failed(url);
+                }
                 UiEvent::WallpaperLoaded(ci) => {
                     self.art.wallpaper_tex = Some(ctx.load_texture("custom_wallpaper", ci, egui::TextureOptions::LINEAR));
                 }
@@ -586,6 +592,7 @@ impl LiquidYtmApp {
                 UiEvent::WakeMainWindow => {
                     self.main_hidden_for_island = false;
                     self.island_open = false;
+                    wake_native_hwnd(self.backend.main_hwnd.load(std::sync::atomic::Ordering::Relaxed));
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -764,6 +771,12 @@ impl LiquidYtmApp {
 
 impl eframe::App for LiquidYtmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.backend.main_hwnd.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            let h = find_own_main_hwnd();
+            if h != 0 {
+                self.backend.main_hwnd.store(h, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         let now = ctx.input(|i| i.time);
         self.process_events(ctx, now);
 
@@ -821,6 +834,7 @@ impl eframe::App for LiquidYtmApp {
                 self.main_hidden_for_island = true;
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             } else {
+                cleanup_single_instance();
                 self.backend.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.backend.audio.stop();
             }
@@ -936,6 +950,7 @@ impl eframe::App for LiquidYtmApp {
             if io.restore_main {
                 self.island_open = false;
                 self.main_hidden_for_island = false;
+                wake_native_hwnd(self.backend.main_hwnd.load(std::sync::atomic::Ordering::Relaxed));
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -944,7 +959,9 @@ impl eframe::App for LiquidYtmApp {
                 self.island_open = false;
                 if self.main_hidden_for_island {
                     self.main_hidden_for_island = false;
+                    wake_native_hwnd(self.backend.main_hwnd.load(std::sync::atomic::Ordering::Relaxed));
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
             }
@@ -963,7 +980,10 @@ impl eframe::App for LiquidYtmApp {
             if mo.next { self.advance_next(false, now); }
             if mo.restore_main {
                 self.mini_player_open = false;
+                self.main_hidden_for_island = false;
+                wake_native_hwnd(self.backend.main_hwnd.load(std::sync::atomic::Ordering::Relaxed));
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
             if mo.close_self {
@@ -975,6 +995,12 @@ impl eframe::App for LiquidYtmApp {
             if show_lyrics_overlay_viewport(ctx, &self.snap, self.lyrics.as_ref(), pal) {
                 self.lyrics_overlay_open = false;
             }
+        }
+
+        // Skip rendering the hidden main window while tucked into Dynamic Island (keeps CPU < 1%!)
+        if self.main_hidden_for_island {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            return;
         }
 
         // Custom Frameless Liquid Glass Title Bar

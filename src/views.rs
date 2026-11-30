@@ -1108,7 +1108,7 @@ pub fn show_galaxy_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, tracks: &[Track]) {
         }
     }
     if !vctx.eco_mode {
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
 }
 

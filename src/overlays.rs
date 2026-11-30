@@ -651,7 +651,7 @@ pub fn show_now_playing_overlay(
                     let r = Rect::from_min_max(Pos2::new(x + 1.0, viz_rect.bottom() - h), Pos2::new(x + bw - 1.5, viz_rect.bottom()));
                     ui.painter().rect_filled(r, CornerRadius::same(2), blend_color(pal.accent, Color32::WHITE, v * 0.35));
                 }
-                if snap.is_playing { ui.ctx().request_repaint(); }
+                if snap.is_playing { ui.ctx().request_repaint_after(std::time::Duration::from_millis(33)); }
             }
         });
 
@@ -858,7 +858,7 @@ pub fn show_kinetic_stage(
     on_next: &mut bool,
     on_close: &mut bool,
 ) {
-    ctx.request_repaint();
+    ctx.request_repaint_after(std::time::Duration::from_millis(33));
     let screen = ctx.screen_rect();
     let t = ctx.input(|i| i.time) as f32;
     let bass = if spectrum.len() >= 4 {
@@ -977,6 +977,9 @@ pub fn show_dynamic_island_viewport(
     let target_size = if *expanded { Vec2::new(404.0, 132.0) } else { Vec2::new(264.0, 48.0) };
     let hov_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 24);
 
+    let screen_w = crate::backend::primary_screen_width();
+    let init_x = ((screen_w - target_size.x) * 0.5).max(40.0);
+
     ctx.show_viewport_immediate(
         vid,
         ViewportBuilder::default()
@@ -986,6 +989,7 @@ pub fn show_dynamic_island_viewport(
             .with_always_on_top()
             .with_resizable(false)
             .with_taskbar(false)
+            .with_position([init_x, 12.0])
             .with_inner_size(target_size),
         |vctx, _| {
             let hovered = vctx.input(|i| i.pointer.has_pointer());
