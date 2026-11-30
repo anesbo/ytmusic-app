@@ -78,18 +78,31 @@ pub fn acquire_single_instance() -> SingleInstanceGuard {
     if let Ok(raw) = std::fs::read_to_string(&addr_file) {
         if let Ok(sock_addr) = raw.trim().parse::<SocketAddr>() {
             if let Ok(mut stream) = TcpStream::connect_timeout(&sock_addr, Duration::from_millis(250)) {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                 let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
                 if stream.write_all(b"LIQUIDYTM_SHOW\n").is_ok() {
-                    let mut reply = [0u8; 8];
+                    let mut reply = [0u8; 64];
                     if let Ok(n) = stream.read(&mut reply) {
-                        if reply[..n].starts_with(b"OK") {
-                            return SingleInstanceGuard::HandedOff;
+                        let txt = String::from_utf8_lossy(&reply[..n]).trim().to_string();
+                        if let Some(rest) = txt.strip_prefix("OK:") {
+                            let mut parts = rest.split(':');
+                            let old_pid = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+                            let old_hwnd = parts.next().and_then(|s| s.parse::<isize>().ok()).unwrap_or(0);
+                            // Activate directly from THIS new foreground process (which has Windows foreground rights!)
+                            if old_hwnd != 0 && activate_existing_window_from_launcher(old_pid, old_hwnd) {
+                                return SingleInstanceGuard::HandedOff;
+                            }
+                            // Old process failed to show a real visible window -> terminate stuck zombie and open fresh!
+                            if old_pid != 0 {
+                                terminate_stuck_process(old_pid);
+                                std::thread::sleep(Duration::from_millis(180));
+                            }
                         }
                     }
                 }
             }
         }
+        let _ = std::fs::remove_file(&addr_file);
     }
 
     if let Some(parent) = addr_file.parent() {
@@ -199,6 +212,91 @@ pub fn is_valid_native_hwnd(hwnd: isize) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+pub fn activate_existing_window_from_launcher(old_pid: u32, hwnd: isize) -> bool {
+    if !is_valid_native_hwnd(hwnd) {
+        return false;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+    }
+    unsafe {
+        if old_pid != 0 {
+            AllowSetForegroundWindow(old_pid);
+        }
+        // SW_RESTORE = 9, SW_SHOW = 5
+        ShowWindow(hwnd, 9);
+        ShowWindow(hwnd, 5);
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        std::thread::sleep(Duration::from_millis(120));
+        IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn activate_existing_window_from_launcher(_old_pid: u32, hwnd: isize) -> bool {
+    hwnd != 0
+}
+
+#[cfg(target_os = "windows")]
+pub fn terminate_stuck_process(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn TerminateProcess(handle: isize, exit_code: u32) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    unsafe {
+        // PROCESS_TERMINATE = 0x0001
+        let h = OpenProcess(0x0001, 0, pid);
+        if h != 0 {
+            TerminateProcess(h, 0);
+            CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn terminate_stuck_process(_pid: u32) {}
+
+#[cfg(target_os = "windows")]
+pub fn set_window_rounded_region_by_title(title: &str, left: i32, top: i32, right: i32, bottom: i32, radius: i32) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(cls: *const u16, window_name: *const u16) -> isize;
+        fn SetWindowRgn(hwnd: isize, hrgn: isize, redraw: i32) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> isize;
+    }
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+        if hwnd != 0 && right > left && bottom > top {
+            let diam = (radius * 2).max(2);
+            let rgn = CreateRoundRectRgn(left, top, right + 1, bottom + 1, diam, diam);
+            if rgn != 0 {
+                // Windows takes ownership of `rgn` when SetWindowRgn succeeds
+                SetWindowRgn(hwnd, rgn, 1);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_window_rounded_region_by_title(_title: &str, _left: i32, _top: i32, _right: i32, _bottom: i32, _radius: i32) {}
+
+#[cfg(target_os = "windows")]
 pub fn wake_native_hwnd(hwnd: isize) {
     if !is_valid_native_hwnd(hwnd) {
         return;
@@ -208,14 +306,11 @@ pub fn wake_native_hwnd(hwnd: isize) {
         fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn BringWindowToTop(hwnd: isize) -> i32;
-        fn IsIconic(hwnd: isize) -> i32;
     }
     unsafe {
-        // SW_SHOW = 5, SW_RESTORE = 9
+        // Always SW_RESTORE (9) first so minimized windows un-minimize reliably, then SW_SHOW (5)
+        ShowWindow(hwnd, 9);
         ShowWindow(hwnd, 5);
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, 9);
-        }
         BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
     }
@@ -521,7 +616,9 @@ impl NativeBackend {
                             }
                             if is_valid_native_hwnd(h) {
                                 wake_native_hwnd(h);
-                                let _ = s.write_all(b"OK");
+                                let my_pid = std::process::id();
+                                let msg = format!("OK:{my_pid}:{h}\n");
+                                let _ = s.write_all(msg.as_bytes());
                                 let _ = s.flush();
                                 let _ = tx_si.send(UiEvent::WakeMainWindow);
                                 if let Some(c) = ctx_si.read().unwrap().as_ref() {

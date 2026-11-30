@@ -944,6 +944,8 @@ impl eframe::App for LiquidYtmApp {
                 &self.snap,
                 cur_art_circle,
                 cur_art_round,
+                self.shuffle,
+                &self.repeat_mode,
                 &self.settings.glass.loader_style,
                 self.settings.glass.mini_window_opacity,
                 &mut self.island_expanded,
@@ -954,6 +956,15 @@ impl eframe::App for LiquidYtmApp {
             if io.next { self.advance_next(false, now); }
             if let Some(ms) = io.seek_ms { self.backend.audio.seek(ms); }
             if let Some(v) = io.volume { self.backend.audio.set_volume(v); }
+            if io.toggle_mute { self.backend.audio.set_muted(!self.snap.muted); }
+            if io.toggle_shuffle { self.shuffle = !self.shuffle; }
+            if io.cycle_repeat {
+                self.repeat_mode = match self.repeat_mode.as_str() {
+                    "off" => "all".to_string(),
+                    "all" => "one".to_string(),
+                    _ => "off".to_string(),
+                };
+            }
             if io.play_taste {
                 self.taste_idx = (self.taste_idx + 1) % TASTE_VIBES.len() as isize;
                 let (id, lbl, q) = TASTE_VIBES[self.taste_idx as usize];
@@ -984,6 +995,8 @@ impl eframe::App for LiquidYtmApp {
                 ctx,
                 &self.snap,
                 cur_art_round,
+                self.shuffle,
+                &self.repeat_mode,
                 &self.settings.glass.mini_player_skin,
                 self.settings.glass.mini_window_opacity,
                 pal,
@@ -991,6 +1004,23 @@ impl eframe::App for LiquidYtmApp {
             if mo.toggle_play { self.backend.audio.toggle_play_pause(); }
             if mo.prev { self.play_prev(); }
             if mo.next { self.advance_next(false, now); }
+            if let Some(ms) = mo.seek_ms { self.backend.audio.seek(ms); }
+            if let Some(v) = mo.volume { self.backend.audio.set_volume(v); }
+            if mo.toggle_mute { self.backend.audio.set_muted(!self.snap.muted); }
+            if mo.toggle_shuffle { self.shuffle = !self.shuffle; }
+            if mo.cycle_repeat {
+                self.repeat_mode = match self.repeat_mode.as_str() {
+                    "off" => "all".to_string(),
+                    "all" => "one".to_string(),
+                    _ => "off".to_string(),
+                };
+            }
+            if mo.like_current {
+                if let Some(tr) = self.snap.current_track.clone() {
+                    let next = if tr.like_status.as_deref() == Some("LIKE") { "INDIFFERENT" } else { "LIKE" };
+                    self.backend.rate_track(tr, next.to_string());
+                }
+            }
             if mo.restore_main {
                 self.mini_player_open = false;
                 self.main_hidden_for_island = false;
@@ -1014,6 +1044,11 @@ impl eframe::App for LiquidYtmApp {
         if self.main_hidden_for_island {
             ctx.request_repaint_after(std::time::Duration::from_millis(45));
             return;
+        }
+
+        // Smooth 8-direction edge & corner resize handles for our frameless window!
+        if !self.is_maximized && !self.is_fullscreen {
+            handle_frameless_resize(ctx);
         }
 
         // Custom Frameless Liquid Glass Title Bar
@@ -1708,11 +1743,46 @@ impl eframe::App for LiquidYtmApp {
         }
     }
 
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.backend.main_hwnd.store(0, std::sync::atomic::Ordering::Relaxed);
         self.backend.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
         self.backend.audio.stop();
         cleanup_single_instance();
+    }
+}
+
+fn handle_frameless_resize(ctx: &egui::Context) {
+    let rect = ctx.screen_rect();
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let edge = 6.0;
+    let left = pos.x <= rect.left() + edge;
+    let right = pos.x >= rect.right() - edge;
+    let top = pos.y <= rect.top() + edge;
+    let bottom = pos.y >= rect.bottom() - edge;
+
+    let dir = match (left, right, top, bottom) {
+        (true, _, true, _) => Some((egui::ResizeDirection::NorthWest, egui::CursorIcon::ResizeNwSe)),
+        (_, true, true, _) => Some((egui::ResizeDirection::NorthEast, egui::CursorIcon::ResizeNeSw)),
+        (true, _, _, true) => Some((egui::ResizeDirection::SouthWest, egui::CursorIcon::ResizeNeSw)),
+        (_, true, _, true) => Some((egui::ResizeDirection::SouthEast, egui::CursorIcon::ResizeNwSe)),
+        (true, _, _, _) => Some((egui::ResizeDirection::West, egui::CursorIcon::ResizeHorizontal)),
+        (_, true, _, _) => Some((egui::ResizeDirection::East, egui::CursorIcon::ResizeHorizontal)),
+        (_, _, true, _) => Some((egui::ResizeDirection::North, egui::CursorIcon::ResizeVertical)),
+        (_, _, _, true) => Some((egui::ResizeDirection::South, egui::CursorIcon::ResizeVertical)),
+        _ => None,
+    };
+
+    if let Some((resize_dir, cursor)) = dir {
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(resize_dir));
+        }
     }
 }
 
@@ -1735,7 +1805,8 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("LiquidYTM")
         .with_inner_size([1340.0, 860.0])
-        .with_min_inner_size([880.0, 580.0])
+        .with_min_inner_size([760.0, 520.0])
+        .with_resizable(true)
         .with_decorations(false);
 
     if let Some(icon) = load_app_icon() {

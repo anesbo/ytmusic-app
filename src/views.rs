@@ -959,48 +959,52 @@ pub fn show_stats_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, stats: Option<&Liste
         ];
 
         let gap = 12.0;
-        let avail_w = ui.available_width().max(480.0);
-        let card_w = ((avail_w - gap * 2.0) / 3.0).floor();
-        for row in kpis.chunks(3) {
+        let avail_w = ui.available_width().max(260.0).floor();
+        let kpi_cols = if avail_w >= 640.0 { 3 } else if avail_w >= 400.0 { 2 } else { 1 };
+        let card_w = ((avail_w - gap * (kpi_cols - 1) as f32) / kpi_cols as f32).floor().max(130.0);
+        for row in kpis.chunks(kpi_cols) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for (ic, lbl, val, sub) in row {
-                    egui::Frame::NONE
-                        .fill(vctx.pal.card)
-                        .stroke(Stroke::new(1.0_f32, vctx.pal.border))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(egui::Margin::symmetric(16, 14))
-                        .show(ui, |ui| {
-                            ui.set_width((card_w - 34.0).max(120.0));
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                ui.horizontal(|ui| {
-                                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                    paint_icon(ui.painter(), ir, *ic, vctx.pal.accent);
-                                    ui.label(RichText::new(*lbl).size(12.0).color(vctx.pal.text_muted));
+                    ui.allocate_ui_with_layout(Vec2::new(card_w, 92.0), Layout::top_down(Align::LEFT), |ui| {
+                        egui::Frame::NONE
+                            .fill(vctx.pal.card)
+                            .stroke(Stroke::new(1.0_f32, vctx.pal.border))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(egui::Margin::symmetric(14, 12))
+                            .show(ui, |ui| {
+                                ui.set_width((card_w - 30.0).max(90.0));
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    ui.horizontal(|ui| {
+                                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                                        paint_icon(ui.painter(), ir, *ic, vctx.pal.accent);
+                                        ui.label(RichText::new(*lbl).size(11.5).color(vctx.pal.text_muted));
+                                    });
+                                    ui.label(RichText::new(val).size(22.0).strong().color(vctx.pal.text));
+                                    ui.label(RichText::new(truncate_chars(sub, 22)).size(11.0).color(vctx.pal.text_muted));
                                 });
-                                ui.label(RichText::new(val).size(24.0).strong().color(vctx.pal.text));
-                                ui.label(RichText::new(sub).size(11.5).color(vctx.pal.text_muted));
                             });
-                        });
+                    });
                 }
             });
             ui.add_space(gap);
         }
         ui.add_space(4.0);
 
-        // Clean 5-Week x 7-Day Listening Heatmap Calendar
+        // Clean 5-Week x 7-Day Listening Heatmap Calendar (strictly bounded inside avail_w!)
         if !st.heatmap_days.is_empty() {
             let max_heat = st.heatmap_days.iter().map(|d| d.plays).max().unwrap_or(1).max(1);
             egui::Frame::NONE
                 .fill(vctx.pal.card)
                 .stroke(Stroke::new(1.0_f32, vctx.pal.border))
                 .corner_radius(CornerRadius::same(12))
-                .inner_margin(egui::Margin::symmetric(18, 16))
+                .inner_margin(egui::Margin::symmetric(16, 14))
                 .show(ui, |ui| {
-                    ui.set_width((avail_w - 38.0).max(300.0));
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("35-Day Activity Heatmap").size(15.5).strong());
+                    let inner_w = (avail_w - 34.0).max(200.0);
+                    ui.set_width(inner_w);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("35-Day Activity Heatmap").size(15.0).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(RichText::new("More").size(11.0).color(vctx.pal.text_muted));
                             for ratio in [1.0_f32, 0.72, 0.45, 0.22, 0.0] {
@@ -1009,7 +1013,7 @@ pub fn show_stats_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, stats: Option<&Liste
                                 } else {
                                     blend_color(vctx.pal.surface, vctx.pal.accent, ratio)
                                 };
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
                                 ui.painter().rect_filled(r, CornerRadius::same(3), c);
                             }
                             ui.label(RichText::new("Less").size(11.0).color(vctx.pal.text_muted));
@@ -1017,9 +1021,8 @@ pub fn show_stats_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, stats: Option<&Liste
                     });
                     ui.add_space(10.0);
 
-                    let cell_gap = 6.0;
-                    let inner_w = ui.available_width();
-                    let cell_w = ((inner_w - cell_gap * 6.0) / 7.0).clamp(32.0, 96.0);
+                    let cell_gap = 5.0;
+                    let cell_w = ((inner_w - cell_gap * 6.0) / 7.0).floor().max(22.0);
                     for week in st.heatmap_days.chunks(7) {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = cell_gap;
@@ -1030,19 +1033,20 @@ pub fn show_stats_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, stats: Option<&Liste
                                 } else {
                                     blend_color(vctx.pal.surface, vctx.pal.accent, ratio)
                                 };
-                                let (r, resp) = ui.allocate_exact_size(Vec2::new(cell_w, 30.0), Sense::hover());
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(cell_w, 28.0), Sense::hover());
                                 let stroke = if resp.hovered() {
                                     Stroke::new(1.5_f32, Color32::WHITE)
                                 } else {
                                     Stroke::new(1.0_f32, vctx.pal.border)
                                 };
-                                ui.painter().rect(r, CornerRadius::same(7), col, stroke, egui::StrokeKind::Inside);
+                                ui.painter().rect(r, CornerRadius::same(6), col, stroke, egui::StrokeKind::Inside);
                                 let dnum = day.date.get(8..).unwrap_or("");
+                                let txt = if cell_w >= 54.0 && day.plays > 0 { format!("{dnum} ({})", day.plays) } else { dnum.to_string() };
                                 ui.painter().text(
                                     r.center(),
                                     egui::Align2::CENTER_CENTER,
-                                    if day.plays > 0 { format!("{dnum} ({})", day.plays) } else { dnum.to_string() },
-                                    FontId::proportional(11.0),
+                                    txt,
+                                    FontId::proportional(10.5),
                                     if day.plays > 0 { Color32::WHITE } else { vctx.pal.text_muted },
                                 );
                                 resp.on_hover_text(format!("{} ({})\n{} plays • {} min", day.label, day.date, day.plays, day.minutes));
@@ -1051,28 +1055,44 @@ pub fn show_stats_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, stats: Option<&Liste
                         ui.add_space(cell_gap);
                     }
                 });
-            ui.add_space(16.0);
+            ui.add_space(14.0);
         }
 
-        // 3 Spaced GPU Bar Charts (explicit gutters so cards never collide!)
-        let chart_w = ((avail_w - gap * 2.0) / 3.0).floor();
+        // Responsive Bar Charts (3 columns when wide, cleanly stacked when narrower — NEVER overflows!)
         let hr_pairs: Vec<(String, u64)> = st.hourly_plays.iter().enumerate().map(|(h, &c)| (if h % 6 == 0 { format!("{h}h") } else { String::new() }, c)).collect();
         let hr_refs: Vec<(&str, u64)> = hr_pairs.iter().map(|(l, c)| (l.as_str(), *c)).collect();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            draw_bar_chart_card(ui, "Last 7 Days", &st.daily_plays.iter().map(|d| (d.day_label.as_str(), d.plays)).collect::<Vec<_>>(), vctx.pal.accent, chart_w, vctx.pal);
-            draw_bar_chart_card(ui, "Day of Week", &st.weekday_plays.iter().map(|d| (d.day_label.as_str(), d.plays)).collect::<Vec<_>>(), Color32::from_rgb(56, 189, 248), chart_w, vctx.pal);
-            draw_bar_chart_card(ui, "24-Hour Clock", &hr_refs, vctx.pal.accent, chart_w, vctx.pal);
-        });
-        ui.add_space(16.0);
+        let daily_refs: Vec<(&str, u64)> = st.daily_plays.iter().map(|d| (d.day_label.as_str(), d.plays)).collect();
+        let wd_refs: Vec<(&str, u64)> = st.weekday_plays.iter().map(|d| (d.day_label.as_str(), d.plays)).collect();
+        if avail_w >= 720.0 {
+            let chart_w = ((avail_w - gap * 2.0) / 3.0).floor();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                draw_bar_chart_card(ui, "Last 7 Days", &daily_refs, vctx.pal.accent, chart_w, vctx.pal);
+                draw_bar_chart_card(ui, "Day of Week", &wd_refs, Color32::from_rgb(56, 189, 248), chart_w, vctx.pal);
+                draw_bar_chart_card(ui, "24-Hour Clock", &hr_refs, vctx.pal.accent, chart_w, vctx.pal);
+            });
+        } else {
+            draw_bar_chart_card(ui, "Last 7 Days", &daily_refs, vctx.pal.accent, avail_w, vctx.pal);
+            ui.add_space(gap);
+            draw_bar_chart_card(ui, "Day of Week", &wd_refs, Color32::from_rgb(56, 189, 248), avail_w, vctx.pal);
+            ui.add_space(gap);
+            draw_bar_chart_card(ui, "24-Hour Clock", &hr_refs, vctx.pal.accent, avail_w, vctx.pal);
+        }
+        ui.add_space(14.0);
 
-        // Clean Side-by-Side Top 5 Summary Cards
-        let half_w = ((avail_w - gap) / 2.0).floor();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            render_top_tracks_card(ui, vctx, st, half_w, 5);
-            render_top_artists_card(ui, vctx, st, half_w, 5);
-        });
+        // Responsive Top 5 Summary Cards (2 columns when wide, stacked when narrower!)
+        if avail_w >= 680.0 {
+            let half_w = ((avail_w - gap) / 2.0).floor();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                render_top_tracks_card(ui, vctx, st, half_w, 5);
+                render_top_artists_card(ui, vctx, st, half_w, 5);
+            });
+        } else {
+            render_top_tracks_card(ui, vctx, st, avail_w, 5);
+            ui.add_space(gap);
+            render_top_artists_card(ui, vctx, st, avail_w, 5);
+        }
     } else if sub_tab == 1 {
         render_top_tracks_card(ui, vctx, st, ui.available_width(), 25);
     } else if sub_tab == 2 {

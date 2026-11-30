@@ -49,58 +49,56 @@ pub fn show_settings_view(
 
     match *tab {
         0 => {
-            // 1. Themes (20 rich studio themes with live color swatch previews!)
+            // 1. Themes (20 rich studio themes in a responsive equal-width grid — NEVER overflows!)
             let theme_sum = format!("{} studio themes", THEME_PRESETS.len());
             collapsible_section(ui, "set_themes", Icon::Sparkles, "Color Themes & Presets", &theme_sum, vctx.pal, |ui| {
                 ui.label(RichText::new("Pick a crisp dark, OLED, or light studio theme — or match your playing artwork automatically.").size(12.0).color(vctx.pal.text_muted));
                 ui.add_space(10.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-                    for p in THEME_PRESETS {
-                        let active = if p.accent_auto {
-                            settings.glass.theme_mode == "adaptive" && settings.glass.accent_auto
-                        } else {
-                            settings.glass.custom_colors_enabled
-                                && settings.glass.bg_color.eq_ignore_ascii_case(p.bg)
-                                && settings.glass.accent_color.eq_ignore_ascii_case(p.accent)
-                        };
-                        let bg_c = parse_hex(p.bg, Color32::BLACK);
-                        let surf_c = parse_hex(p.surface, Color32::DARK_GRAY);
-                        let acc_c = parse_hex(p.accent, vctx.pal.accent);
-                        let fr = egui::Frame::NONE
-                            .fill(if active { vctx.pal.accent_soft } else { vctx.pal.card })
-                            .stroke(Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, if active { vctx.pal.accent } else { vctx.pal.border }))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(156.0);
-                                ui.horizontal(|ui| {
-                                    for c in [bg_c, surf_c, acc_c] {
-                                        let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                                        ui.painter().circle_filled(r.center(), 6.0, c);
-                                        ui.painter().circle_stroke(r.center(), 6.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 55)));
-                                    }
-                                    ui.add_space(4.0);
-                                    ui.label(RichText::new(p.name).size(12.0).strong().color(if active { vctx.pal.text } else { vctx.pal.text }));
-                                });
-                            });
-                        let resp = ui.interact(fr.response.rect, ui.id().with(("th_sw", p.name)), Sense::click());
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                let avail_w = ui.available_width().max(240.0);
+                let gap = 8.0;
+                let cols = ((avail_w + gap) / 178.0).floor().clamp(2.0, 4.0) as usize;
+                let card_w = ((avail_w - gap * (cols - 1) as f32) / cols as f32).floor().max(110.0);
+                for row in THEME_PRESETS.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for p in row {
+                            let active = if p.accent_auto {
+                                settings.glass.theme_mode == "adaptive" && settings.glass.accent_auto
+                            } else {
+                                settings.glass.custom_colors_enabled
+                                    && settings.glass.bg_color.eq_ignore_ascii_case(p.bg)
+                                    && settings.glass.accent_color.eq_ignore_ascii_case(p.accent)
+                            };
+                            let bg_c = parse_hex(p.bg, Color32::BLACK);
+                            let surf_c = parse_hex(p.surface, Color32::DARK_GRAY);
+                            let acc_c = parse_hex(p.accent, vctx.pal.accent);
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, 38.0), Sense::click());
+                            let fill = if active { vctx.pal.accent_soft } else if resp.hovered() { vctx.pal.card_hover } else { vctx.pal.card };
+                            let stroke = Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, if active { vctx.pal.accent } else { vctx.pal.border });
+                            ui.painter().rect(r, CornerRadius::same(10), fill, stroke, egui::StrokeKind::Inside);
+                            for (ci, c) in [bg_c, surf_c, acc_c].iter().enumerate() {
+                                let center = egui::Pos2::new(r.left() + 14.0 + ci as f32 * 13.0, r.center().y);
+                                ui.painter().circle_filled(center, 5.5, *c);
+                                ui.painter().circle_stroke(center, 5.5, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 55)));
+                            }
+                            let tclip = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::Pos2::new(r.left() + 52.0, r.top()), egui::Pos2::new(r.right() - 8.0, r.bottom())).intersect(ui.clip_rect()));
+                            tclip.text(egui::Pos2::new(r.left() + 52.0, r.center().y), egui::Align2::LEFT_CENTER, p.name, egui::FontId::proportional(12.0), vctx.pal.text);
+                            if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+                            if resp.clicked() {
+                                settings.glass.theme_mode = p.mode.to_string();
+                                settings.glass.custom_colors_enabled = !p.accent_auto;
+                                settings.glass.bg_color = p.bg.to_string();
+                                settings.glass.surface_color = p.surface.to_string();
+                                settings.glass.accent_auto = p.accent_auto;
+                                settings.glass.accent_color = p.accent.to_string();
+                                settings.glass.text_color = p.text.to_string();
+                                settings.glass.muted_text_color = p.muted.to_string();
+                                vctx.actions.push(ViewAction::SettingsChanged);
+                            }
                         }
-                        if resp.clicked() {
-                            settings.glass.theme_mode = p.mode.to_string();
-                            settings.glass.custom_colors_enabled = !p.accent_auto;
-                            settings.glass.bg_color = p.bg.to_string();
-                            settings.glass.surface_color = p.surface.to_string();
-                            settings.glass.accent_auto = p.accent_auto;
-                            settings.glass.accent_color = p.accent.to_string();
-                            settings.glass.text_color = p.text.to_string();
-                            settings.glass.muted_text_color = p.muted.to_string();
-                            vctx.actions.push(ViewAction::SettingsChanged);
-                        }
-                    }
-                });
+                    });
+                    ui.add_space(gap);
+                }
             });
             ui.add_space(8.0);
 
@@ -171,39 +169,44 @@ pub fn show_settings_view(
             });
             ui.add_space(8.0);
 
-            // 3. Motion, Loading Animation & Eco Mode
+            // 3. Motion, Loading Animation & Eco Mode (Clean aligned 3x2 / 2x3 equal-size grid!)
             let loader_sum = format!("{}{}", settings.glass.loader_style, if settings.glass.eco_mode { " • Eco" } else { "" });
             collapsible_section(ui, "set_motion", Icon::Sparkles, "Loading Animation & Motion", &loader_sum, vctx.pal, |ui| {
                 ui.label(RichText::new("Loading Indicator Style (live preview)").size(13.0).strong());
                 ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-                    for (id, label, desc) in LOADER_STYLES {
-                        let active = settings.glass.loader_style == *id;
-                        let fr = egui::Frame::NONE
-                            .fill(if active { vctx.pal.accent_soft } else { vctx.pal.card })
-                            .stroke(Stroke::new(1.0_f32, if active { vctx.pal.accent } else { vctx.pal.border }))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(184.0);
-                                ui.horizontal(|ui| {
-                                    paint_app_loader(ui, 24.0, id, if active { vctx.pal.accent } else { vctx.pal.text });
-                                    ui.vertical(|ui| {
-                                        ui.label(RichText::new(*label).size(12.5).strong());
-                                        ui.label(RichText::new(*desc).size(10.8).color(vctx.pal.text_muted));
-                                    });
-                                });
-                            });
-                        let resp = ui.interact(fr.response.rect, ui.id().with(("ld_sw", *id)), Sense::click());
-                        if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
-                        if resp.clicked() {
-                            settings.glass.loader_style = (*id).to_string();
-                            vctx.actions.push(ViewAction::SettingsChanged);
+                let avail_w = ui.available_width().max(240.0);
+                let gap = 10.0;
+                let cols = if avail_w >= 620.0 { 3 } else if avail_w >= 390.0 { 2 } else { 1 };
+                let card_w = ((avail_w - gap * (cols - 1) as f32) / cols as f32).floor().max(150.0);
+                for row in LOADER_STYLES.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (id, label, desc) in row {
+                            let active = settings.glass.loader_style == *id;
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, 58.0), Sense::click());
+                            let fill = if active { vctx.pal.accent_soft } else if resp.hovered() { vctx.pal.card_hover } else { vctx.pal.card };
+                            let stroke = Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, if active { vctx.pal.accent } else { vctx.pal.border });
+                            ui.painter().rect(r, CornerRadius::same(11), fill, stroke, egui::StrokeKind::Inside);
+
+                            let loader_rect = egui::Rect::from_center_size(egui::Pos2::new(r.left() + 28.0, r.center().y), Vec2::splat(26.0));
+                            let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(loader_rect));
+                            lui.set_clip_rect(r.intersect(ui.clip_rect()));
+                            paint_app_loader(&mut lui, 26.0, id, if active { vctx.pal.accent } else { vctx.pal.text });
+
+                            let tclip = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::Pos2::new(r.left() + 50.0, r.top() + 4.0), egui::Pos2::new(r.right() - 10.0, r.bottom() - 4.0)).intersect(ui.clip_rect()));
+                            tclip.text(egui::Pos2::new(r.left() + 50.0, r.top() + 20.0), egui::Align2::LEFT_CENTER, *label, egui::FontId::proportional(13.0), vctx.pal.text);
+                            tclip.text(egui::Pos2::new(r.left() + 50.0, r.top() + 39.0), egui::Align2::LEFT_CENTER, *desc, egui::FontId::proportional(11.0), vctx.pal.text_muted);
+
+                            if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+                            if resp.clicked() {
+                                settings.glass.loader_style = (*id).to_string();
+                                vctx.actions.push(ViewAction::SettingsChanged);
+                            }
                         }
-                    }
-                });
-                ui.add_space(10.0);
+                    });
+                    ui.add_space(gap);
+                }
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("Auto-scroll Home carousels (Listen Again & Featured)");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -353,7 +356,7 @@ pub fn show_settings_view(
             // Audio Output & DSP
             let q_sum = settings.audio.streaming_quality.clone();
             collapsible_section(ui, "set_audio_out", Icon::VolumeHigh, "Output Device, Quality & Smart Playback", &q_sum, vctx.pal, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Output Device:");
                     let cur = settings.audio.output_device.as_deref().unwrap_or("System Default");
                     egui::ComboBox::from_id_salt("out_dev_cb")
@@ -372,7 +375,7 @@ pub fn show_settings_view(
                             }
                         });
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Streaming Quality:");
                     for q in ["maximum", "high", "normal", "saver"] {
                         if pill_button(ui, None, q, settings.audio.streaming_quality == q, vctx.pal).clicked() {
@@ -445,7 +448,8 @@ pub fn show_settings_view(
                 });
                 ui.add_space(10.0);
                 ui.label(RichText::new("AutoEQ Headphone Correction (28 Harman Profiles)").size(12.5).strong());
-                styled_search_input(ui, autoeq_query, "Search AirPods, Sony XM5, HD 600, DT 770...", 320.0, vctx.pal);
+                let sw = (ui.available_width() * 0.65).clamp(180.0, 340.0);
+                styled_search_input(ui, autoeq_query, "Search AirPods, Sony XM5, HD 600, DT 770...", sw, vctx.pal);
                 let q = autoeq_query.to_lowercase();
                 ui.horizontal_wrapped(|ui| {
                     for prof in AUTOEQ_PROFILES.iter().filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q) || p.brand.to_lowercase().contains(&q)).take(10) {
@@ -461,7 +465,7 @@ pub fn show_settings_view(
                 });
                 ui.add_space(10.0);
                 ui.label(RichText::new("Shareable LYTM1 Sound Preset Codes").size(12.5).strong());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if pill_button(ui, Some(Icon::Share), "Copy My Preset Code", false, vctx.pal).clicked() {
                         let code = encode_preset_code(&ShareablePresetPayload {
                             eq: settings.audio.eq.clone(),
@@ -512,7 +516,7 @@ pub fn show_settings_view(
                     });
                 }
                 if settings.scrobble_enabled {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("ListenBrainz Token:");
                         if ui.add(egui::TextEdit::singleline(&mut settings.listenbrainz_token).password(true).desired_width(240.0)).changed() {
                             vctx.actions.push(ViewAction::SettingsChanged);
@@ -531,7 +535,7 @@ pub fn show_settings_view(
                         }
                     });
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add(egui::TextEdit::singleline(blocked_artist_input).hint_text("Block artist name...").desired_width(200.0));
                     if pill_button(ui, Some(Icon::Plus), "Block Artist", false, vctx.pal).clicked() && !blocked_artist_input.trim().is_empty() {
                         settings.blocked_artists.push(blocked_artist_input.trim().to_string());
@@ -549,7 +553,7 @@ pub fn show_settings_view(
                         vctx.actions.push(ViewAction::SettingsChanged);
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add(egui::TextEdit::singleline(blocked_kw_input).hint_text("Block title keyword (e.g. remix, clean)...").desired_width(240.0));
                     if pill_button(ui, Some(Icon::Plus), "Block Keyword", false, vctx.pal).clicked() && !blocked_kw_input.trim().is_empty() {
                         settings.blocked_keywords.push(blocked_kw_input.trim().to_string());
@@ -598,7 +602,7 @@ pub fn show_settings_view(
                     });
                 });
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(format!("Folder: {}", if settings.downloads.directory.is_empty() { "Default Music/LiquidYTM" } else { &settings.downloads.directory }));
                     if pill_button(ui, Some(Icon::Folder), "Choose Folder", false, vctx.pal).clicked() {
                         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
@@ -607,7 +611,7 @@ pub fn show_settings_view(
                         }
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Local Music Folders:");
                     if pill_button(ui, Some(Icon::Plus), "Add Folder", false, vctx.pal).clicked() {
                         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
@@ -624,7 +628,7 @@ pub fn show_settings_view(
                     }
                 });
                 if let Some(cs) = cache_stats {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(format!("Audio Cache: {:.1} MB ({} files)", cs.used_bytes as f64 / 1_048_576.0, cs.file_count));
                         if pill_button(ui, Some(Icon::Trash), "Clear Cache", false, vctx.pal).clicked() {
                             vctx.actions.push(ViewAction::ClearCache);
@@ -643,7 +647,7 @@ pub fn show_settings_view(
                 } else {
                     ui.label(RichText::new("Paste Netscape cookies.txt or raw Cookie header from music.youtube.com, or pick a cookies.txt file:").size(12.0).color(vctx.pal.text_muted));
                     ui.add(egui::TextEdit::multiline(cookie_input).desired_rows(3).desired_width(f32::INFINITY));
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if pill_button(ui, Some(Icon::Check), "Import Cookies & Sign In", true, vctx.pal).clicked() && !cookie_input.trim().is_empty() {
                             vctx.actions.push(ViewAction::ImportCookies(cookie_input.clone()));
                             cookie_input.clear();
@@ -659,7 +663,7 @@ pub fn show_settings_view(
                 }
                 ui.add_space(8.0);
                 if let Some(bin) = binaries {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(format!("yt-dlp: {} • ffmpeg: {}", if bin.ytdlp_installed { "Ready" } else { "Missing" }, if bin.ffmpeg_installed { "Ready" } else { "Missing" }));
                         if pill_button(ui, Some(Icon::Refresh), "Update yt-dlp", false, vctx.pal).clicked() {
                             vctx.actions.push(ViewAction::UpdateYtDlp);

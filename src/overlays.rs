@@ -1005,17 +1005,24 @@ pub struct FloatingWindowOutput {
     pub next: bool,
     pub seek_ms: Option<u64>,
     pub volume: Option<f32>,
+    pub toggle_mute: bool,
+    pub toggle_shuffle: bool,
+    pub cycle_repeat: bool,
+    pub like_current: bool,
     pub play_taste: bool,
     pub restore_main: bool,
     pub close_self: bool,
 }
 
-/// Native OS Always-On-Top Dynamic Island with silky cubic-eased morph animation (ZERO resize jitter!).
+/// Native OS Always-On-Top Dynamic Island with silky cubic-eased morph animation + Win32 hardware-clipped pill region (ZERO black box!).
+#[allow(clippy::too_many_arguments)]
 pub fn show_dynamic_island_viewport(
     ctx: &egui::Context,
     snap: &PlaybackSnapshot,
     art_circle_tex: Option<egui::TextureId>,
     art_round_tex: Option<egui::TextureId>,
+    shuffle: bool,
+    repeat_mode: &str,
     loader_style: &str,
     opacity: f32,
     expanded: &mut bool,
@@ -1051,48 +1058,58 @@ pub fn show_dynamic_island_viewport(
                 .show(vctx, |ui| {
                     let full = ui.max_rect();
 
-                    // Smooth cubic ease-out spring morph between compact pill (264x44) and rich media card (408x138)
-                    let raw_t = vctx.animate_bool_with_time(Id::new("di_morph"), *expanded, 0.36);
+                    // Smooth cubic ease-out spring morph between compact pill (268x46) and rich media card (412x140)
+                    let raw_t = vctx.animate_bool_with_time(Id::new("di_morph"), *expanded, 0.34);
                     let t = 1.0 - (1.0 - raw_t).powi(3);
                     if raw_t > 0.005 && raw_t < 0.995 {
                         vctx.request_repaint_after(std::time::Duration::from_millis(16));
                     }
 
-                    let pill_w = egui::lerp(268.0..=408.0, t);
-                    let pill_h = egui::lerp(46.0..=138.0, t);
+                    let pill_w = egui::lerp(268.0..=412.0, t);
+                    let pill_h = egui::lerp(46.0..=140.0, t);
                     let pill_rect = Rect::from_min_size(
                         Pos2::new(full.center().x - pill_w * 0.5, full.top() + 4.0),
                         Vec2::new(pill_w, pill_h),
                     );
+                    let radius = egui::lerp(23.0..=24.0, t) as u8;
+
+                    // Hardware-clip the OS window strictly to the exact animated pill rect (ZERO black box + true desktop click-through!)
+                    let ppp = vctx.pixels_per_point();
+                    let rgn_key = (
+                        (pill_rect.left() * ppp).round() as i32,
+                        (pill_rect.top() * ppp).round() as i32,
+                        (pill_rect.right() * ppp).round() as i32,
+                        (pill_rect.bottom() * ppp).round() as i32,
+                        (radius as f32 * ppp).round() as i32,
+                    );
+                    let last_rgn = vctx.data(|d| d.get_temp::<(i32, i32, i32, i32, i32)>(Id::new("di_last_rgn")));
+                    if last_rgn != Some(rgn_key) {
+                        vctx.data_mut(|d| d.insert_temp(Id::new("di_last_rgn"), rgn_key));
+                        crate::backend::set_window_rounded_region_by_title(
+                            "LiquidYTM Dynamic Island",
+                            rgn_key.0,
+                            rgn_key.1,
+                            rgn_key.2,
+                            rgn_key.3,
+                            rgn_key.4,
+                        );
+                    }
 
                     // Stable hover hysteresis so moving the mouse never flickers or gets stuck!
                     let ptr_pos = vctx.input(|i| i.pointer.hover_pos());
-                    let hit_rect = if *expanded {
-                        pill_rect.expand(12.0)
-                    } else {
-                        pill_rect.expand(4.0)
-                    };
+                    let hit_rect = if *expanded { pill_rect.expand(12.0) } else { pill_rect.expand(4.0) };
                     *expanded = ptr_pos.map(|p| hit_rect.contains(p)).unwrap_or(false);
 
-                    // Allow dragging the Dynamic Island anywhere on screen
                     if ui.interact(pill_rect, ui.id().with("idrag"), Sense::drag()).dragged() {
                         vctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
 
-                    let alpha = (opacity.clamp(0.75, 1.0) * 255.0) as u8;
-                    let radius = egui::lerp(23.0..=24.0, t) as u8;
-
-                    // Subtle soft drop shadow + crisp dark obsidian pill body
-                    ui.painter().rect_filled(
-                        pill_rect.translate(Vec2::new(0.0, 3.0)),
-                        CornerRadius::same(radius),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 90),
-                    );
+                    let alpha = (opacity.clamp(0.85, 1.0) * 255.0) as u8;
                     ui.painter().rect(
                         pill_rect,
                         CornerRadius::same(radius),
                         Color32::from_rgba_unmultiplied(12, 13, 18, alpha),
-                        Stroke::new(1.0_f32, blend_color(Color32::from_rgba_unmultiplied(255, 255, 255, 28), pal.accent, t * 0.35)),
+                        Stroke::new(1.0_f32, blend_color(Color32::from_rgba_unmultiplied(255, 255, 255, 32), pal.accent, t * 0.4)),
                         egui::StrokeKind::Inside,
                     );
 
@@ -1111,9 +1128,7 @@ pub fn show_dynamic_island_viewport(
                             } else {
                                 paint_brand_logo(ui.painter(), ar, pal.accent);
                             }
-                            if aresp.clicked() {
-                                out.restore_main = true;
-                            }
+                            if aresp.clicked() { out.restore_main = true; }
                             ui.add_space(4.0);
                             let label_txt = track
                                 .map(|tr| truncate_chars(&tr.title, 18))
@@ -1144,9 +1159,7 @@ pub fn show_dynamic_island_viewport(
                                 } else {
                                     paint_brand_logo(ui.painter(), ar, pal.accent);
                                 }
-                                if aresp.clicked() {
-                                    out.restore_main = true;
-                                }
+                                if aresp.clicked() { out.restore_main = true; }
                                 ui.add_space(4.0);
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -1174,7 +1187,6 @@ pub fn show_dynamic_island_viewport(
 
                             ui.add_space(8.0);
                             if let Some(tr) = track {
-                                // Interactive Seek Bar + Timestamps
                                 let dur = snap.duration_ms.max(tr.duration_secs * 1000).max(1);
                                 let frac = (snap.position_ms as f32 / dur as f32).clamp(0.0, 1.0);
                                 ui.horizontal(|ui| {
@@ -1197,26 +1209,25 @@ pub fn show_dynamic_island_viewport(
 
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    if icon_button(ui, Icon::Shuffle, 26.0, shuffle, pal.accent, Color32::from_rgb(180, 184, 196), hov_bg, "Shuffle").clicked() { out.toggle_shuffle = true; }
                                     if icon_button(ui, Icon::SkipBack, 28.0, false, pal.accent, Color32::WHITE, hov_bg, "Prev").clicked() { out.prev = true; }
                                     if icon_button(ui, if snap.is_playing { Icon::Pause } else { Icon::Play }, 30.0, true, pal.accent, Color32::WHITE, hov_bg, "Play/Pause").clicked() { out.toggle_play = true; }
                                     if icon_button(ui, Icon::SkipForward, 28.0, false, pal.accent, Color32::WHITE, hov_bg, "Next").clicked() { out.next = true; }
-                                    ui.add_space(12.0);
+                                    let rep_ic = if repeat_mode == "one" { Icon::RepeatOne } else { Icon::Repeat };
+                                    if icon_button(ui, rep_ic, 26.0, repeat_mode != "off", pal.accent, Color32::from_rgb(180, 184, 196), hov_bg, "Repeat").clicked() { out.cycle_repeat = true; }
+                                    ui.add_space(8.0);
                                     let mut v = if snap.muted { 0.0 } else { snap.volume };
-                                    if sleek_slider(ui, &mut v, 0.0..=1.0, 124.0, pal) {
+                                    if icon_button(ui, if snap.muted || v == 0.0 { Icon::VolumeMuted } else { Icon::VolumeHigh }, 24.0, snap.muted, pal.accent, Color32::from_rgb(180, 184, 196), hov_bg, "Mute").clicked() { out.toggle_mute = true; }
+                                    if sleek_slider(ui, &mut v, 0.0..=1.0, 96.0, pal) {
                                         out.volume = Some(v);
                                     }
-                                    ui.label(RichText::new(format!("{}%", (v * 100.0) as u32)).size(11.0).monospace().color(Color32::from_rgb(175, 178, 190)));
                                 });
                             } else {
-                                // Clean Idle Actions (NEVER blank or stuck when nothing is playing!)
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    if pill_button(ui, Some(Icon::Dices), "Play My Taste", true, pal).clicked() {
-                                        out.play_taste = true;
-                                    }
-                                    if pill_button(ui, Some(Icon::Maximize), "Open Full Player", false, pal).clicked() {
-                                        out.restore_main = true;
-                                    }
+                                    if pill_button(ui, Some(Icon::Dices), "Play My Taste", true, pal).clicked() { out.play_taste = true; }
+                                    if pill_button(ui, Some(Icon::Maximize), "Open Full Player", false, pal).clicked() { out.restore_main = true; }
                                 });
                             }
                         });
@@ -1227,11 +1238,14 @@ pub fn show_dynamic_island_viewport(
     out
 }
 
-/// Native OS Always-On-Top Borderless Floating Mini-Player Viewport (Bar / Square / Pill skins + Exit button!).
+/// Full-Featured Always-On-Top Floating Mini-Player (Progress Bar, Play/Pause, Prev/Next, Shuffle, Repeat, Like, Volume & 3 Skins!).
+#[allow(clippy::too_many_arguments)]
 pub fn show_mini_player_viewport(
     ctx: &egui::Context,
     snap: &PlaybackSnapshot,
     art_tex: Option<egui::TextureId>,
+    shuffle: bool,
+    repeat_mode: &str,
     skin: &str,
     opacity: f32,
     pal: Palette,
@@ -1239,9 +1253,9 @@ pub fn show_mini_player_viewport(
     let mut out = FloatingWindowOutput::default();
     let vid = ViewportId::from_hash_of("liquidytm_mini_player");
     let sz = match skin {
-        "square" => Vec2::new(240.0, 240.0),
-        "pill" => Vec2::new(340.0, 62.0),
-        _ => Vec2::new(360.0, 112.0),
+        "square" => Vec2::new(280.0, 316.0),
+        "pill" => Vec2::new(436.0, 114.0),
+        _ => Vec2::new(404.0, 152.0),
     };
     let hov_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 24);
 
@@ -1262,44 +1276,147 @@ pub fn show_mini_player_viewport(
                 .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
                 .show(vctx, |ui| {
                     let rect = ui.max_rect().shrink(2.0);
+                    let radius = if skin == "pill" { 26 } else { 16 };
+                    let ppp = vctx.pixels_per_point();
+                    let rgn_key = (
+                        (rect.left() * ppp).round() as i32,
+                        (rect.top() * ppp).round() as i32,
+                        (rect.right() * ppp).round() as i32,
+                        (rect.bottom() * ppp).round() as i32,
+                        (radius as f32 * ppp).round() as i32,
+                    );
+                    if vctx.data(|d| d.get_temp::<(i32, i32, i32, i32, i32)>(Id::new("mp_last_rgn"))) != Some(rgn_key) {
+                        vctx.data_mut(|d| d.insert_temp(Id::new("mp_last_rgn"), rgn_key));
+                        crate::backend::set_window_rounded_region_by_title(
+                            "LiquidYTM Mini Player",
+                            rgn_key.0,
+                            rgn_key.1,
+                            rgn_key.2,
+                            rgn_key.3,
+                            rgn_key.4,
+                        );
+                    }
+
                     if ui.interact(rect, ui.id().with("mp_drag"), Sense::drag()).dragged() {
                         vctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
-                    let alpha = (opacity.clamp(0.55, 1.0) * 255.0) as u8;
-                    let radius = if skin == "pill" { 30 } else { 16 };
+                    let alpha = (opacity.clamp(0.82, 1.0) * 255.0) as u8;
                     ui.painter().rect(
                         rect,
                         CornerRadius::same(radius),
-                        Color32::from_rgba_unmultiplied(14, 16, 23, alpha),
-                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 30)),
+                        Color32::from_rgba_unmultiplied(15, 17, 24, alpha),
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 32)),
                         egui::StrokeKind::Inside,
                     );
+
                     let track = snap.current_track.as_ref();
-                    let mut iui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(12.0)));
+                    let dur_ms = snap.duration_ms.max(track.map(|t| t.duration_secs * 1000).unwrap_or(0));
+                    let pos_ms = snap.position_ms.min(dur_ms.max(1));
+                    let frac = if dur_ms > 0 { (pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+                    let liked = track.and_then(|t| t.like_status.as_deref()) == Some("LIKE");
+                    let rep_ic = if repeat_mode == "one" { Icon::RepeatOne } else { Icon::Repeat };
+
+                    let mut iui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(14.0)));
                     iui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            let (ar, _) = ui.allocate_exact_size(Vec2::splat(if skin == "pill" { 34.0 } else { 44.0 }), Sense::hover());
-                            paint_artwork(ui.painter(), ar, art_tex, skin == "pill", pal);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.label(RichText::new(truncate_chars(track.map(|t| t.title.as_str()).unwrap_or("LiquidYTM"), 22)).size(13.0).strong().color(Color32::WHITE));
-                                ui.label(RichText::new(truncate_chars(track.map(|t| t.artist.as_str()).unwrap_or("Mini Player"), 24)).size(11.0).color(Color32::from_rgb(161, 161, 170)));
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_button(ui, Icon::Close, 26.0, false, pal.accent, Color32::from_rgb(220, 220, 230), hov_bg, "Close Mini Player").clicked() {
-                                    out.close_self = true;
-                                }
-                                if icon_button(ui, Icon::Maximize, 26.0, false, pal.accent, Color32::from_rgb(220, 220, 230), hov_bg, "Restore Full App").clicked() {
-                                    out.restore_main = true;
-                                }
-                            });
-                        });
-                        if skin != "pill" {
-                            ui.add_space(10.0);
+                        if skin == "square" {
+                            // Top bar: Restore + Close
                             ui.horizontal(|ui| {
-                                if icon_button(ui, Icon::SkipBack, 28.0, false, pal.accent, Color32::WHITE, hov_bg, "Prev").clicked() { out.prev = true; }
-                                if icon_button(ui, if snap.is_playing { Icon::Pause } else { Icon::Play }, 28.0, true, pal.accent, Color32::WHITE, hov_bg, "Play/Pause").clicked() { out.toggle_play = true; }
-                                if icon_button(ui, Icon::SkipForward, 28.0, false, pal.accent, Color32::WHITE, hov_bg, "Next").clicked() { out.next = true; }
+                                ui.label(RichText::new("MINI PLAYER").size(10.0).color(Color32::from_rgb(148, 154, 170)));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icon_button(ui, Icon::Close, 24.0, false, pal.accent, Color32::from_rgb(210, 214, 224), hov_bg, "Close Mini Player").clicked() { out.close_self = true; }
+                                    if icon_button(ui, Icon::Maximize, 24.0, false, pal.accent, Color32::from_rgb(210, 214, 224), hov_bg, "Restore Full App").clicked() { out.restore_main = true; }
+                                    if track.is_some() && icon_button(ui, if liked { Icon::HeartFilled } else { Icon::Heart }, 24.0, liked, pal.accent, Color32::from_rgb(180, 184, 196), hov_bg, "Like").clicked() { out.like_current = true; }
+                                });
+                            });
+                            ui.add_space(4.0);
+                            ui.vertical_centered(|ui| {
+                                let (ar, _) = ui.allocate_exact_size(Vec2::splat(112.0), Sense::hover());
+                                if track.is_some() { paint_artwork(ui.painter(), ar, art_tex, false, pal); } else { paint_brand_logo(ui.painter(), ar, pal.accent); }
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(truncate_chars(track.map(|t| t.title.as_str()).unwrap_or("Nothing playing"), 28)).size(13.5).strong().color(Color32::WHITE));
+                                ui.label(RichText::new(truncate_chars(track.map(|t| t.artist.as_str()).unwrap_or("LiquidYTM"), 30)).size(11.5).color(Color32::from_rgb(161, 161, 170)));
+                            });
+                            ui.add_space(6.0);
+                        } else {
+                            // Bar & Pill Header: Artwork + Title/Artist + Like / Restore / Close
+                            ui.horizontal(|ui| {
+                                let art_sz = if skin == "pill" { 36.0 } else { 44.0 };
+                                let (ar, _) = ui.allocate_exact_size(Vec2::splat(art_sz), Sense::hover());
+                                if track.is_some() { paint_artwork(ui.painter(), ar, art_tex, skin == "pill", pal); } else { paint_brand_logo(ui.painter(), ar, pal.accent); }
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.label(RichText::new(truncate_chars(track.map(|t| t.title.as_str()).unwrap_or("Nothing playing"), 25)).size(13.0).strong().color(Color32::WHITE));
+                                    ui.label(RichText::new(truncate_chars(track.map(|t| t.artist.as_str()).unwrap_or("LiquidYTM Mini Player"), 28)).size(11.0).color(Color32::from_rgb(161, 161, 170)));
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icon_button(ui, Icon::Close, 26.0, false, pal.accent, Color32::from_rgb(215, 218, 226), hov_bg, "Close Mini Player").clicked() { out.close_self = true; }
+                                    if icon_button(ui, Icon::Maximize, 26.0, false, pal.accent, Color32::from_rgb(215, 218, 226), hov_bg, "Restore Full App").clicked() { out.restore_main = true; }
+                                    if track.is_some() && icon_button(ui, if liked { Icon::HeartFilled } else { Icon::Heart }, 26.0, liked, pal.accent, Color32::from_rgb(180, 184, 196), hov_bg, "Like").clicked() { out.like_current = true; }
+                                });
+                            });
+                            ui.add_space(if skin == "pill" { 4.0 } else { 8.0 });
+                        }
+
+                        // Interactive Progress Bar + Elapsed / Total Timestamps (present on ALL 3 skins!)
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format_time_ms(pos_ms)).size(10.5).monospace().color(Color32::from_rgb(161, 161, 170)));
+                            let bar_w = (ui.available_width() - 42.0).max(80.0);
+                            let (pr, presp) = ui.allocate_exact_size(Vec2::new(bar_w, 12.0), Sense::click_and_drag());
+                            let track_r = Rect::from_center_size(pr.center(), Vec2::new(pr.width(), 4.5));
+                            ui.painter().rect_filled(track_r, CornerRadius::same(3), Color32::from_rgba_unmultiplied(255, 255, 255, 38));
+                            let fill_w = track_r.width() * frac;
+                            ui.painter().rect_filled(Rect::from_min_size(track_r.min, Vec2::new(fill_w, 4.5)), CornerRadius::same(3), pal.accent);
+                            if presp.hovered() || presp.dragged() {
+                                ui.painter().circle_filled(Pos2::new(track_r.left() + fill_w, track_r.center().y), 5.5, Color32::WHITE);
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                if dur_ms > 0 && (presp.clicked() || presp.dragged()) {
+                                    if let Some(hp) = presp.interact_pointer_pos() {
+                                        let r = ((hp.x - track_r.left()) / track_r.width().max(1.0)).clamp(0.0, 1.0);
+                                        out.seek_ms = Some((r * dur_ms as f32) as u64);
+                                    }
+                                }
+                            }
+                            ui.label(RichText::new(format_time_ms(dur_ms)).size(10.5).monospace().color(Color32::from_rgb(161, 161, 170)));
+                        });
+
+                        ui.add_space(if skin == "pill" { 3.0 } else { 7.0 });
+
+                        // Full Transport + Shuffle + Repeat + Volume Row!
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            if icon_button(ui, Icon::Shuffle, 26.0, shuffle, pal.accent, Color32::from_rgb(180, 184, 196), hov_bg, "Shuffle (Random)").clicked() { out.toggle_shuffle = true; }
+                            if icon_button(ui, Icon::SkipBack, 28.0, false, pal.accent, Color32::WHITE, hov_bg, "Previous").clicked() { out.prev = true; }
+                            if icon_button(ui, if snap.is_playing { Icon::Pause } else { Icon::Play }, 30.0, true, pal.accent, Color32::WHITE, hov_bg, "Play / Pause").clicked() { out.toggle_play = true; }
+                            if icon_button(ui, Icon::SkipForward, 28.0, false, pal.accent, Color32::WHITE, hov_bg, "Next").clicked() { out.next = true; }
+                            if icon_button(ui, rep_ic, 26.0, repeat_mode != "off", pal.accent, Color32::from_rgb(180, 184, 196), hov_bg, "Repeat").clicked() { out.cycle_repeat = true; }
+
+                            if skin != "square" {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let mut v = if snap.muted { 0.0 } else { snap.volume };
+                                    ui.label(RichText::new(format!("{}%", (v * 100.0) as u32)).size(10.5).monospace().color(Color32::from_rgb(170, 174, 186)));
+                                    if sleek_slider(ui, &mut v, 0.0..=1.0, 92.0, pal) {
+                                        out.volume = Some(v);
+                                    }
+                                    if icon_button(ui, if snap.muted || v == 0.0 { Icon::VolumeMuted } else { Icon::VolumeHigh }, 24.0, snap.muted, pal.accent, Color32::from_rgb(185, 190, 202), hov_bg, "Mute").clicked() {
+                                        out.toggle_mute = true;
+                                    }
+                                });
+                            }
+                        });
+
+                        if skin == "square" {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                let mut v = if snap.muted { 0.0 } else { snap.volume };
+                                if icon_button(ui, if snap.muted || v == 0.0 { Icon::VolumeMuted } else { Icon::VolumeHigh }, 24.0, snap.muted, pal.accent, Color32::from_rgb(185, 190, 202), hov_bg, "Mute").clicked() {
+                                    out.toggle_mute = true;
+                                }
+                                let sw = (ui.available_width() - 40.0).max(80.0);
+                                if sleek_slider(ui, &mut v, 0.0..=1.0, sw, pal) {
+                                    out.volume = Some(v);
+                                }
+                                ui.label(RichText::new(format!("{}%", (v * 100.0) as u32)).size(10.5).monospace().color(Color32::from_rgb(170, 174, 186)));
                             });
                         }
                     });
