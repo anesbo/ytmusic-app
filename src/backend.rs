@@ -1290,12 +1290,18 @@ impl NativeBackend {
         // Skip if already downloaded on disk or already queued/downloading
         if let Some(local) = self.db.get_track(&track.video_id).ok().flatten().and_then(|t| t.local_path) {
             if PathBuf::from(&local).is_file() {
+                if !silent {
+                    self.emit(UiEvent::Toast(format!("\"{}\" is already downloaded!", track.title)));
+                }
                 return;
             }
         }
         {
             let mut active = self.active_dl_vids.lock().unwrap();
             if !active.insert(track.video_id.clone()) {
+                if !silent {
+                    self.emit(UiEvent::Toast(format!("\"{}\" is already downloading…", track.title)));
+                }
                 return;
             }
         }
@@ -1509,6 +1515,8 @@ impl NativeBackend {
         }
         if queued > 0 {
             self.emit(UiEvent::Toast(format!("Auto-downloading {queued} new song(s) from \"{playlist_title}\"")));
+        } else {
+            self.emit(UiEvent::Toast(format!("All songs in \"{playlist_title}\" are already downloaded!")));
         }
     }
 

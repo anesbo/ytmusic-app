@@ -528,6 +528,7 @@ pub fn track_row(
     tex: Option<TextureId>,
     is_current: bool,
     is_playing: bool,
+    is_downloaded: bool,
     compact: bool,
     show_reorder: bool,
     can_up: bool,
@@ -626,8 +627,29 @@ pub fn track_row(
     } else {
         track.artist.clone()
     };
+    let mut sub_x = text_left;
+    if is_downloaded {
+        // Crisp small emerald circle with downward arrow (offline downloaded indicator!)
+        let badge_c = Pos2::new(sub_x + 6.5, rect.top() + 38.0);
+        let dl_green = Color32::from_rgb(34, 197, 94);
+        text_clip.circle_filled(badge_c, 6.2, dl_green);
+        // Downward arrow shaft + arrowhead
+        text_clip.line_segment(
+            [Pos2::new(badge_c.x, badge_c.y - 3.2), Pos2::new(badge_c.x, badge_c.y + 2.6)],
+            Stroke::new(1.5_f32, Color32::from_rgb(10, 14, 16)),
+        );
+        text_clip.line_segment(
+            [Pos2::new(badge_c.x - 2.6, badge_c.y + 0.4), Pos2::new(badge_c.x, badge_c.y + 3.0)],
+            Stroke::new(1.5_f32, Color32::from_rgb(10, 14, 16)),
+        );
+        text_clip.line_segment(
+            [Pos2::new(badge_c.x + 2.6, badge_c.y + 0.4), Pos2::new(badge_c.x, badge_c.y + 3.0)],
+            Stroke::new(1.5_f32, Color32::from_rgb(10, 14, 16)),
+        );
+        sub_x += 17.5;
+    }
     text_clip.text(
-        Pos2::new(text_left, rect.top() + 38.0),
+        Pos2::new(sub_x, rect.top() + 38.0),
         egui::Align2::LEFT_CENTER,
         sub,
         FontId::proportional(11.8),
@@ -675,13 +697,13 @@ pub fn track_row(
             }
             if icon_button(
                 &mut ctrl_ui,
-                if track.is_downloaded { Icon::Check } else { Icon::Download },
+                if is_downloaded { Icon::Check } else { Icon::Download },
                 26.0,
-                track.is_downloaded,
+                is_downloaded,
                 Color32::from_rgb(34, 197, 94),
                 pal.text_muted,
                 hov_bg,
-                if track.is_downloaded { "Downloaded offline" } else { "Download" },
+                if is_downloaded { "Already downloaded offline" } else { "Download" },
             )
             .clicked()
             {

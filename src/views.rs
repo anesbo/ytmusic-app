@@ -89,6 +89,7 @@ pub struct ViewCtx<'a> {
     pub eco_mode: bool,
     pub vinyl_sleeve: bool,
     pub active_downloads: &'a [DownloadItem],
+    pub downloaded_vids: &'a std::collections::HashSet<String>,
     pub actions: Vec<ViewAction>,
 }
 
@@ -219,6 +220,7 @@ fn render_shelf(ui: &mut Ui, vctx: &mut ViewCtx<'_>, shelf: &Shelf, shelf_idx: u
                     if item.kind == "song" || item.kind == "video" {
                         let tr = shelf_item_to_track(item);
                         let is_cur = vctx.current_track_id == Some(tr.video_id.as_str());
+                        let is_dl = tr.is_downloaded || vctx.downloaded_vids.contains(&tr.video_id);
                         let act = track_row(
                             col_ui,
                             Id::new(("qp_row", shelf_idx, idx, &tr.video_id)),
@@ -226,6 +228,7 @@ fn render_shelf(ui: &mut Ui, vctx: &mut ViewCtx<'_>, shelf: &Shelf, shelf_idx: u
                             tex,
                             is_cur,
                             vctx.is_playing,
+                            is_dl,
                             true,
                             false,
                             false,
@@ -245,6 +248,7 @@ fn render_shelf(ui: &mut Ui, vctx: &mut ViewCtx<'_>, shelf: &Shelf, shelf_idx: u
             if item.kind == "song" || item.kind == "video" {
                 let tr = shelf_item_to_track(item);
                 let is_cur = vctx.current_track_id == Some(tr.video_id.as_str());
+                let is_dl = tr.is_downloaded || vctx.downloaded_vids.contains(&tr.video_id);
                 let act = track_row(
                     ui,
                     Id::new(("lst_row", shelf_idx, idx, &tr.video_id)),
@@ -252,6 +256,7 @@ fn render_shelf(ui: &mut Ui, vctx: &mut ViewCtx<'_>, shelf: &Shelf, shelf_idx: u
                     tex,
                     is_cur,
                     vctx.is_playing,
+                    is_dl,
                     false,
                     false,
                     false,
@@ -732,7 +737,8 @@ fn render_track_list(ui: &mut Ui, vctx: &mut ViewCtx<'_>, tracks: &[Track], salt
     for (i, tr) in tracks.iter().enumerate() {
         let tex = vctx.tex(&tr.thumbnail, false);
         let is_cur = vctx.current_track_id == Some(tr.video_id.as_str());
-        let act = track_row(ui, Id::new((salt, i, &tr.video_id)), tr, tex, is_cur, vctx.is_playing, false, false, false, false, false, vctx.pal);
+        let is_dl = tr.is_downloaded || vctx.downloaded_vids.contains(&tr.video_id);
+        let act = track_row(ui, Id::new((salt, i, &tr.video_id)), tr, tex, is_cur, vctx.is_playing, is_dl, false, false, false, false, false, vctx.pal);
         dispatch_row_action(vctx, act, tr.clone(), Some(tracks.to_vec()));
         render_inline_download_strip(ui, vctx, &tr.video_id);
     }
@@ -851,12 +857,23 @@ pub fn show_playlist_view(
     });
 
     ui.add_space(14.0);
-    // Spacious Playlist Search & Sort Bar
+    // Spacious Playlist Search & Multi-Order Sort Bar
     let search_w = (ui.available_width() * 0.42).clamp(260.0, 420.0);
     ui.horizontal_wrapped(|ui| {
         styled_search_input(ui, filter_text, "Search songs or artists in this playlist...", search_w, vctx.pal);
         ui.add_space(10.0);
-        for (i, lbl) in [(0usize, "Custom"), (1, "Title A-Z"), (2, "Artist"), (3, "Duration")] {
+        for (i, lbl) in [
+            (0usize, "Custom"),
+            (1, "Newest / Reverse"),
+            (2, "Title A–Z"),
+            (3, "Title Z–A"),
+            (4, "Artist A–Z"),
+            (5, "Album A–Z"),
+            (6, "Longest"),
+            (7, "Shortest"),
+            (8, "Downloaded First"),
+            (9, "Liked First"),
+        ] {
             if pill_button(ui, None, lbl, *sort_key == i, vctx.pal).clicked() {
                 *sort_key = i;
             }
@@ -872,10 +889,45 @@ pub fn show_playlist_view(
         .filter(|(_, t)| q.is_empty() || t.title.to_lowercase().contains(&q) || t.artist.to_lowercase().contains(&q))
         .collect();
     match *sort_key {
-        1 => visible.sort_by(|a, b| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase())),
-        2 => visible.sort_by(|a, b| a.1.artist.to_lowercase().cmp(&b.1.artist.to_lowercase())),
-        3 => visible.sort_by(|a, b| b.1.duration_secs.cmp(&a.1.duration_secs)),
+        1 => visible.reverse(),
+        2 => visible.sort_by(|a, b| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase())),
+        3 => visible.sort_by(|a, b| b.1.title.to_lowercase().cmp(&a.1.title.to_lowercase())),
+        4 => visible.sort_by(|a, b| {
+            a.1.artist
+                .to_lowercase()
+                .cmp(&b.1.artist.to_lowercase())
+                .then_with(|| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase()))
+        }),
+        5 => visible.sort_by(|a, b| {
+            let aa = a.1.album.as_deref().unwrap_or("~~~").to_lowercase();
+            let ba = b.1.album.as_deref().unwrap_or("~~~").to_lowercase();
+            aa.cmp(&ba).then_with(|| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase()))
+        }),
+        6 => visible.sort_by(|a, b| b.1.duration_secs.cmp(&a.1.duration_secs)),
+        7 => visible.sort_by(|a, b| a.1.duration_secs.cmp(&b.1.duration_secs)),
+        8 => visible.sort_by(|a, b| {
+            let ad = a.1.is_downloaded || vctx.downloaded_vids.contains(&a.1.video_id);
+            let bd = b.1.is_downloaded || vctx.downloaded_vids.contains(&b.1.video_id);
+            bd.cmp(&ad).then_with(|| a.0.cmp(&b.0))
+        }),
+        9 => visible.sort_by(|a, b| {
+            let al = a.1.like_status.as_deref() == Some("LIKE");
+            let bl = b.1.like_status.as_deref() == Some("LIKE");
+            bl.cmp(&al).then_with(|| a.0.cmp(&b.0))
+        }),
         _ => {}
+    }
+
+    if pl.is_local && !pl.id.starts_with("smart_") && *sort_key != 0 && q.is_empty() && visible.len() > 1 {
+        ui.horizontal(|ui| {
+            if pill_button(ui, Some(Icon::Check), "Save This Sort Order to Playlist", true, vctx.pal).clicked() {
+                let ordered: Vec<Track> = visible.iter().map(|(_, t)| (*t).clone()).collect();
+                vctx.actions.push(ViewAction::ReorderPlaylist { id: pl.id.clone(), tracks: ordered });
+                *sort_key = 0;
+                vctx.actions.push(ViewAction::Toast("Saved new playlist order!".to_string()));
+            }
+        });
+        ui.add_space(6.0);
     }
 
     let len = pl.tracks.len();
@@ -902,6 +954,7 @@ pub fn show_playlist_view(
     for (orig_idx, tr) in visible {
         let tex = vctx.tex(&tr.thumbnail, false);
         let is_cur = vctx.current_track_id == Some(tr.video_id.as_str());
+        let is_dl = tr.is_downloaded || vctx.downloaded_vids.contains(&tr.video_id);
         let is_dragged = drag_src == Some(orig_idx);
 
         let mut act = TrackRowAction::None;
@@ -933,6 +986,7 @@ pub fn show_playlist_view(
                     tex,
                     is_cur,
                     vctx.is_playing,
+                    is_dl,
                     false,
                     *reorder_mode,
                     orig_idx > 0,
@@ -951,6 +1005,7 @@ pub fn show_playlist_view(
                 tex,
                 is_cur,
                 vctx.is_playing,
+                is_dl,
                 false,
                 *reorder_mode,
                 orig_idx > 0,

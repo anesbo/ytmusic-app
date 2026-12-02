@@ -128,6 +128,7 @@ struct LiquidYtmApp {
     remote_playlists: Vec<ShelfItem>,
     liked_tracks: Vec<Track>,
     downloaded_tracks: Vec<Track>,
+    downloaded_vids: HashSet<String>,
     local_tracks: Vec<Track>,
     recent_history: Vec<Track>,
     downloads: Vec<DownloadItem>,
@@ -186,6 +187,11 @@ impl LiquidYtmApp {
         let recent_history = backend.db.get_recent_history(24).unwrap_or_default();
         let liked_tracks = backend.db.get_liked_tracks_local().unwrap_or_default();
         let downloaded_tracks = backend.db.get_downloaded_tracks().unwrap_or_default();
+        let downloaded_vids: HashSet<String> = downloaded_tracks
+            .iter()
+            .filter(|t| t.local_path.as_deref().map(|p| std::path::Path::new(p).is_file()).unwrap_or(false))
+            .map(|t| t.video_id.clone())
+            .collect();
         let local_tracks = backend.db.get_local_library_tracks().unwrap_or_default();
         let downloads = backend.db.list_downloads().unwrap_or_default();
         let local_playlists = backend.db.list_local_playlists().unwrap_or_default();
@@ -286,6 +292,7 @@ impl LiquidYtmApp {
             remote_playlists: Vec::new(),
             liked_tracks,
             downloaded_tracks,
+            downloaded_vids,
             local_tracks,
             recent_history,
             downloads,
@@ -580,7 +587,17 @@ impl LiquidYtmApp {
                         self.backend.sync_smart_playlists();
                     }
                 }
-                UiEvent::DownloadsLoaded(v) => self.downloads = v,
+                UiEvent::DownloadsLoaded(v) => {
+                    for d in &v {
+                        if d.status == "completed"
+                            && d.file_path.as_deref().map(|p| std::path::Path::new(p).is_file()).unwrap_or(false)
+                        {
+                            self.downloaded_vids.insert(d.video_id.clone());
+                        }
+                    }
+                    self.downloads = v;
+                    self.downloaded_tracks = self.backend.db.get_downloaded_tracks().unwrap_or_default();
+                }
                 UiEvent::DownloadProgress { id, progress, speed, eta } => {
                     if let Some(item) = self.downloads.iter_mut().find(|d| d.id == id) {
                         item.status = "downloading".to_string();
@@ -1831,6 +1848,7 @@ impl eframe::App for LiquidYtmApp {
                                 eco_mode,
                                 vinyl_sleeve,
                                 active_downloads: &self.downloads,
+                                downloaded_vids: &self.downloaded_vids,
                                 actions: Vec::new(),
                             };
 
