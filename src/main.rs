@@ -101,7 +101,9 @@ struct LiquidYtmApp {
     ab_loop: (Option<u64>, Option<u64>),
     sleep_timer: SleepTimer,
     scrobbled_vid: Option<String>,
-    preloaded_vid: Option<String>,
+    preloaded_vids: HashSet<String>,
+    waveform_peaks: Option<(String, Vec<f32>)>,
+    smart_sync_done: bool,
     last_session_save: f64,
 
     home_data: Option<HomeResponse>,
@@ -258,7 +260,9 @@ impl LiquidYtmApp {
             ab_loop: (None, None),
             sleep_timer: SleepTimer::Off,
             scrobbled_vid: None,
-            preloaded_vid: None,
+            preloaded_vids: HashSet::new(),
+            waveform_peaks: None,
+            smart_sync_done: false,
             last_session_save: 0.0,
             home_data: None,
             home_loading: true,
@@ -414,10 +418,14 @@ impl LiquidYtmApp {
         self.sponsor_segs.clear();
         self.skipped_segs.clear();
         self.scrobbled_vid = None;
-        self.preloaded_vid = None;
+        self.preloaded_vids.clear();
+        self.waveform_peaks = None;
         self.lyrics_loading = true;
         self.bookmarks = self.backend.db.list_bookmarks(&track.video_id).unwrap_or_default();
         self.backend.play_track(track.clone(), 0, false);
+        if !track.video_id.starts_with("live_") {
+            self.backend.fetch_waveform(track.clone());
+        }
         if !track.video_id.starts_with("localfile_") && !track.video_id.starts_with("live_") {
             self.backend.fetch_watch_playlist(track.video_id.clone(), false);
             self.backend.fetch_lyrics(track, None);
@@ -463,10 +471,14 @@ impl LiquidYtmApp {
                     self.sponsor_segs.clear();
                     self.skipped_segs.clear();
                     self.scrobbled_vid = None;
-                    self.preloaded_vid = None;
+                    self.preloaded_vids.clear();
+                    self.waveform_peaks = None;
                     self.lyrics_loading = true;
                     self.bookmarks = self.backend.db.list_bookmarks(&tr_c.video_id).unwrap_or_default();
                     self.backend.play_track(tr_c.clone(), 0, self.settings.audio.crossfade_secs > 0.0 && auto_ended);
+                    if !tr_c.video_id.starts_with("live_") {
+                        self.backend.fetch_waveform(tr_c.clone());
+                    }
                     self.backend.fetch_lyrics(tr_c, self.lyrics_browse_id.clone());
                     return;
                 }
@@ -483,7 +495,12 @@ impl LiquidYtmApp {
         let prev = if self.queue_idx > 0 { self.queue_idx - 1 } else { 0 };
         if let Some(tr) = self.queue.get(prev as usize).cloned() {
             self.queue_idx = prev;
+            self.preloaded_vids.clear();
+            self.waveform_peaks = None;
             self.backend.play_track(tr.clone(), 0, false);
+            if !tr.video_id.starts_with("live_") {
+                self.backend.fetch_waveform(tr.clone());
+            }
             self.backend.fetch_lyrics(tr, None);
         }
     }
@@ -515,7 +532,15 @@ impl LiquidYtmApp {
                 }
                 UiEvent::PlaylistLoaded(res) => {
                     self.playlist_loading = false;
-                    if let Ok(d) = res { self.playlist_data = Some(d); }
+                    if let Ok(d) = res {
+                        if self.settings.downloads.smart_downloads
+                            && self.settings.downloads.smart_playlist_ids.iter().any(|x| x == &d.id)
+                            && !d.tracks.is_empty()
+                        {
+                            self.backend.enqueue_playlist_downloads(d.title.clone(), d.tracks.clone());
+                        }
+                        self.playlist_data = Some(d);
+                    }
                 }
                 UiEvent::ArtistLoaded(res) => {
                     self.artist_loading = false;
@@ -524,12 +549,21 @@ impl LiquidYtmApp {
                 UiEvent::LibrariesLoaded { local, remote } => {
                     self.local_playlists = local;
                     self.remote_playlists = remote;
+                    if !self.smart_sync_done && self.settings.downloads.smart_downloads {
+                        self.smart_sync_done = true;
+                        self.backend.sync_smart_playlists();
+                    }
                 }
                 UiEvent::DownloadsLoaded(v) => self.downloads = v,
                 UiEvent::LocalTracksLoaded(v) => self.local_tracks = v,
                 UiEvent::StatsLoaded(res) => {
                     self.stats_loading = false;
                     if let Ok(s) = res { self.stats_data = Some(s); }
+                }
+                UiEvent::WaveformLoaded { video_id, peaks } => {
+                    if self.snap.current_track.as_ref().map(|t| t.video_id.as_str()) == Some(video_id.as_str()) {
+                        self.waveform_peaks = Some((video_id, peaks));
+                    }
                 }
                 UiEvent::LyricsLoaded { video_id, result } => {
                     if self.snap.current_track.as_ref().map(|t| t.video_id.as_str()) == Some(video_id.as_str()) {
@@ -625,6 +659,27 @@ impl LiquidYtmApp {
                     self.backend.rate_track(tr, next.to_string());
                 }
                 ViewAction::DownloadTrack(tr) => self.backend.enqueue_download(tr),
+                ViewAction::DownloadPlaylist(title, tracks) => {
+                    self.backend.enqueue_playlist_downloads(title, tracks);
+                }
+                ViewAction::ToggleAutoDownloadPlaylist(id, title, tracks) => {
+                    if let Some(pos) = self.settings.downloads.smart_playlist_ids.iter().position(|x| x == &id) {
+                        self.settings.downloads.smart_playlist_ids.remove(pos);
+                        self.backend.save_settings(self.settings.clone());
+                        self.toast(format!("Auto-Download OFF for \"{title}\""), now);
+                    } else {
+                        self.settings.downloads.smart_playlist_ids.push(id);
+                        self.settings.downloads.smart_downloads = true;
+                        self.backend.save_settings(self.settings.clone());
+                        self.toast(format!("Auto-Download ON for \"{title}\" — downloading songs..."), now);
+                        self.backend.enqueue_playlist_downloads(title, tracks);
+                    }
+                }
+                ViewAction::SyncSmartDownloads => {
+                    self.smart_sync_done = true;
+                    self.backend.sync_smart_playlists();
+                    self.toast("Syncing auto-download playlists...", now);
+                }
                 ViewAction::OpenAddToPlaylist(tr) => self.add_track_modal = Some(tr),
                 ViewAction::CopyTrackLink(tr) => {
                     ctx.copy_text(format!("https://music.youtube.com/watch?v={}", tr.video_id));
@@ -797,13 +852,20 @@ impl eframe::App for LiquidYtmApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
         }
 
-        // Gapless preloading of next track after 6 seconds of playback
-        if self.settings.audio.gapless && self.snap.is_playing && self.snap.position_ms > 6000 {
-            if let Some(next_tr) = self.queue.get((self.queue_idx.max(0) as usize) + 1) {
-                if self.preloaded_vid.as_deref() != Some(next_tr.video_id.as_str()) {
-                    self.preloaded_vid = Some(next_tr.video_id.clone());
-                    self.backend.preload_next(next_tr.video_id.clone());
+        // Instant-Start Next-2 Queue Pre-Warm after 3 seconds of playback
+        if self.settings.audio.gapless && self.snap.is_playing && self.snap.position_ms > 3000 {
+            let base = self.queue_idx.max(0) as usize;
+            let mut upcoming = Vec::new();
+            for offset in 1..=2 {
+                if let Some(next_tr) = self.queue.get(base + offset) {
+                    if !self.preloaded_vids.contains(&next_tr.video_id) {
+                        self.preloaded_vids.insert(next_tr.video_id.clone());
+                        upcoming.push(next_tr.video_id.clone());
+                    }
                 }
+            }
+            if !upcoming.is_empty() {
+                self.backend.preload_upcoming(upcoming);
             }
         }
 
@@ -1207,6 +1269,13 @@ impl eframe::App for LiquidYtmApp {
         }
 
         // Bottom Liquid Glass Player Dock
+        let active_waveform = self.waveform_peaks.as_ref().and_then(|(vid, peaks)| {
+            if self.snap.current_track.as_ref().map(|t| t.video_id.as_str()) == Some(vid.as_str()) {
+                Some(peaks.as_slice())
+            } else {
+                None
+            }
+        });
         let pb = show_player_bar(
             ctx,
             &self.snap,
@@ -1226,6 +1295,7 @@ impl eframe::App for LiquidYtmApp {
             self.ab_loop,
             &self.bookmarks,
             &self.sponsor_segs,
+            active_waveform,
             !matches!(self.sleep_timer, SleepTimer::Off),
             pal,
         );
@@ -1433,6 +1503,7 @@ impl eframe::App for LiquidYtmApp {
                             let mut dedupe = false;
                             let mut clear_q = false;
                             let mut save_q = None;
+                            let mut save_q_as_pl = false;
                             let mut rest_q = None;
                             let mut del_q = None;
                             let mut tr_ly = false;
@@ -1464,6 +1535,7 @@ impl eframe::App for LiquidYtmApp {
                                 &mut dedupe,
                                 &mut clear_q,
                                 &mut save_q,
+                                &mut save_q_as_pl,
                                 &mut rest_q,
                                 &mut del_q,
                                 &mut tr_ly,
@@ -1476,7 +1548,12 @@ impl eframe::App for LiquidYtmApp {
                             if let Some(i) = sel_q {
                                 if let Some(tr) = self.queue.get(i).cloned() {
                                     self.queue_idx = i as isize;
+                                    self.preloaded_vids.clear();
+                                    self.waveform_peaks = None;
                                     self.backend.play_track(tr.clone(), 0, false);
+                                    if !tr.video_id.starts_with("live_") {
+                                        self.backend.fetch_waveform(tr.clone());
+                                    }
                                     self.backend.fetch_lyrics(tr, None);
                                 }
                             }
@@ -1486,11 +1563,18 @@ impl eframe::App for LiquidYtmApp {
                                     if (i as isize) < self.queue_idx { self.queue_idx -= 1; }
                                 }
                             }
-                            if let Some((a, b)) = mov_q {
-                                if a < self.queue.len() && b < self.queue.len() {
-                                    self.queue.swap(a, b);
-                                    if self.queue_idx == a as isize { self.queue_idx = b as isize; }
-                                    else if self.queue_idx == b as isize { self.queue_idx = a as isize; }
+                            if let Some((from, to)) = mov_q {
+                                if from < self.queue.len() && to < self.queue.len() && from != to {
+                                    let item = self.queue.remove(from);
+                                    self.queue.insert(to, item);
+                                    let q = self.queue_idx;
+                                    if q == from as isize {
+                                        self.queue_idx = to as isize;
+                                    } else if from < to && q > from as isize && q <= to as isize {
+                                        self.queue_idx -= 1;
+                                    } else if to < from && q >= to as isize && q < from as isize {
+                                        self.queue_idx += 1;
+                                    }
                                 }
                             }
                             if let Some(ms) = seek_ms { self.backend.audio.seek(ms); }
@@ -1516,13 +1600,33 @@ impl eframe::App for LiquidYtmApp {
                                     self.toast(format!("Saved queue \"{name}\""), now);
                                 }
                             }
+                            if save_q_as_pl && !self.queue.is_empty() {
+                                let id = format!("local_{}", uuid::Uuid::new_v4().simple());
+                                let title = format!("Queue Mix • {}", chrono::Local::now().format("%b %d %H:%M"));
+                                match self.backend.db.create_local_playlist(&id, &title, Some("Saved from Up Next queue")) {
+                                    Ok(_) => {
+                                        for tr in &self.queue {
+                                            let _ = self.backend.db.add_track_to_local_playlist(&id, tr);
+                                        }
+                                        let count = self.queue.len();
+                                        self.backend.fetch_libraries();
+                                        self.toast(format!("Saved {count} tracks to playlist \"{title}\""), now);
+                                    }
+                                    Err(e) => self.toast(format!("Failed to save playlist: {e}"), now),
+                                }
+                            }
                             if let Some(sq) = rest_q {
                                 if !sq.queue.is_empty() {
                                     let idx = (sq.queue_index.max(0) as usize).min(sq.queue.len() - 1);
                                     let tr = sq.queue[idx].clone();
                                     self.queue = sq.queue;
                                     self.queue_idx = idx as isize;
-                                    self.backend.play_track(tr, sq.position_ms, false);
+                                    self.preloaded_vids.clear();
+                                    self.waveform_peaks = None;
+                                    self.backend.play_track(tr.clone(), sq.position_ms, false);
+                                    if !tr.video_id.starts_with("live_") {
+                                        self.backend.fetch_waveform(tr);
+                                    }
                                     self.toast(format!("Restored queue \"{}\"", sq.name), now);
                                 }
                             }
@@ -1577,7 +1681,9 @@ impl eframe::App for LiquidYtmApp {
                                 }
                                 Route::Playlist { id, .. } => {
                                     let is_pinned = self.pinned.iter().any(|p| p.id == id);
-                                    show_playlist_view(ui, &mut vctx, self.playlist_data.as_ref(), self.playlist_loading, &mut self.playlist_reorder, &mut self.playlist_filter, &mut self.playlist_sort, is_pinned);
+                                    let is_auto_dl = self.settings.downloads.smart_downloads
+                                        && self.settings.downloads.smart_playlist_ids.iter().any(|x| x == &id);
+                                    show_playlist_view(ui, &mut vctx, self.playlist_data.as_ref(), self.playlist_loading, &mut self.playlist_reorder, &mut self.playlist_filter, &mut self.playlist_sort, is_pinned, is_auto_dl);
                                 }
                                 Route::Artist { .. } => show_artist_view(ui, &mut vctx, self.artist_data.as_ref(), self.artist_loading),
                                 Route::Stats => show_stats_view(ui, &mut vctx, self.stats_data.as_ref(), self.stats_loading),
@@ -1592,6 +1698,7 @@ impl eframe::App for LiquidYtmApp {
                                     show_settings_view(
                                         ui, &mut vctx, &mut tab, &mut self.settings, &self.account, &self.devices,
                                         self.binaries.as_ref(), self.cache_stats.as_ref(), self.update_info.as_ref(),
+                                        &self.local_playlists, &self.remote_playlists,
                                         &mut self.cookie_input, &mut self.autoeq_query, &mut self.preset_code_input,
                                         &mut self.blocked_artist_input, &mut self.blocked_kw_input,
                                     );
@@ -1745,7 +1852,13 @@ impl eframe::App for LiquidYtmApp {
                                 ui.painter().text(Pos2::new(r.left() + 46.0, r.top() + 15.0), egui::Align2::LEFT_CENTER, truncate_chars(&pl.title, 30), FontId::proportional(13.0), pal.text);
                                 ui.painter().text(Pos2::new(r.left() + 46.0, r.top() + 31.0), egui::Align2::LEFT_CENTER, truncate_chars(&pl.subtitle, 34), FontId::proportional(11.0), pal.text_muted);
                                 if resp.clicked() {
+                                    let pid = pl.id.clone();
                                     self.backend.add_to_remote_playlist(pl.id, pl.title, track.video_id.clone());
+                                    if self.settings.downloads.smart_downloads
+                                        && self.settings.downloads.smart_playlist_ids.iter().any(|x| x == &pid)
+                                    {
+                                        self.backend.enqueue_download(track.clone());
+                                    }
                                     self.add_track_modal = None;
                                 }
                             }
@@ -1767,6 +1880,11 @@ impl eframe::App for LiquidYtmApp {
                                 ui.painter().text(Pos2::new(r.left() + 46.0, r.top() + 31.0), egui::Align2::LEFT_CENTER, format!("Local • {} songs", pl.track_count), FontId::proportional(11.0), pal.text_muted);
                                 if resp.clicked() {
                                     let _ = self.backend.db.add_track_to_local_playlist(&pl.id, &track);
+                                    if self.settings.downloads.smart_downloads
+                                        && self.settings.downloads.smart_playlist_ids.iter().any(|x| x == &pl.id)
+                                    {
+                                        self.backend.enqueue_download(track.clone());
+                                    }
                                     self.backend.fetch_libraries();
                                     self.toast(format!("Added to {}", pl.title), now);
                                     self.add_track_modal = None;

@@ -103,6 +103,7 @@ pub fn show_player_bar(
     ab_loop: (Option<u64>, Option<u64>),
     bookmarks: &[TrackBookmark],
     sponsor_segs: &[SponsorSegment],
+    waveform_peaks: Option<&[f32]>,
     sleep_active: bool,
     pal: Palette,
 ) -> PlayerBarOutput {
@@ -113,6 +114,9 @@ pub fn show_player_bar(
     let progress = if dur_ms > 0 { (pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
     let is_live = track.map(|t| t.video_id.starts_with("live_")).unwrap_or(false);
     let bar_style = settings.glass.player_bar_style.as_str();
+    let show_wave = !is_live
+        && settings.audio.waveform_seekbar
+        && waveform_peaks.map(|p| p.len() >= 16).unwrap_or(false);
     let hov_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 20);
 
     let outer_pad = match bar_style {
@@ -127,8 +131,15 @@ pub fn show_player_bar(
     let mut sound_rect = Rect::NOTHING;
     let mut just_toggled_popover = false;
 
+    let panel_h = match (bar_style == "flush", show_wave) {
+        (true, true) => 92.0,
+        (false, true) => 104.0,
+        (true, false) => 82.0,
+        (false, false) => 94.0,
+    };
+
     egui::TopBottomPanel::bottom("player_bar_outer")
-        .exact_height(if bar_style == "flush" { 82.0 } else { 94.0 })
+        .exact_height(panel_h)
         .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT).inner_margin(outer_pad))
         .show(ctx, |ui| {
             let rad = match bar_style {
@@ -139,57 +150,133 @@ pub fn show_player_bar(
             let frame_resp = glass_panel_frame(pal, rad)
                 .inner_margin(egui::Margin::symmetric(16, 8))
                 .show(ui, |ui| {
-                    // Interactive Full-Width Seekbar
-                    let (seek_rect, seek_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), Sense::click_and_drag());
+                    // Interactive Full-Width Seekbar (SoundCloud-style 120-bar Waveform or Sleek Line)
+                    let seek_h = if show_wave { 22.0 } else { 12.0 };
+                    let (seek_rect, seek_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), seek_h), Sense::click_and_drag());
                     let hov = ui.ctx().animate_bool_with_time(seek_resp.id.with("sh"), seek_resp.hovered() || seek_resp.dragged(), 0.25);
-                    let track_h = 3.5 + hov * 2.2;
-                    let bar_rect = Rect::from_center_size(seek_rect.center(), Vec2::new(seek_rect.width(), track_h));
-                    ui.painter().rect_filled(bar_rect, CornerRadius::same(3), pal.border_strong);
+                    let hover_ratio = if seek_resp.hovered() || seek_resp.dragged() {
+                        seek_resp.hover_pos().map(|hp| ((hp.x - seek_rect.left()) / seek_rect.width().max(1.0)).clamp(0.0, 1.0))
+                    } else {
+                        None
+                    };
 
-                    if snap.buffered_ratio > 0.0 {
-                        let buf_w = bar_rect.width() * snap.buffered_ratio.clamp(0.0, 1.0);
-                        ui.painter().rect_filled(Rect::from_min_size(bar_rect.min, Vec2::new(buf_w, track_h)), CornerRadius::same(3), with_alpha(Color32::WHITE, 52));
-                    }
-                    if dur_ms > 0 {
-                        for seg in sponsor_segs {
-                            let sx = bar_rect.left() + bar_rect.width() * ((seg.start_secs * 1000.0) as f32 / dur_ms as f32).clamp(0.0, 1.0);
-                            let ex = bar_rect.left() + bar_rect.width() * ((seg.end_secs * 1000.0) as f32 / dur_ms as f32).clamp(0.0, 1.0);
-                            ui.painter().rect_filled(
-                                Rect::from_min_max(Pos2::new(sx, bar_rect.top()), Pos2::new(ex.max(sx + 3.0), bar_rect.bottom())),
-                                CornerRadius::same(2),
-                                Color32::from_rgba_unmultiplied(34, 197, 94, 175),
-                            );
+                    let bar_rect = if show_wave {
+                        seek_rect
+                    } else {
+                        let track_h = 3.5 + hov * 2.2;
+                        Rect::from_center_size(seek_rect.center(), Vec2::new(seek_rect.width(), track_h))
+                    };
+
+                    if let (true, Some(peaks)) = (show_wave, waveform_peaks) {
+                        let n = peaks.len();
+                        let step = seek_rect.width() / n as f32;
+                        let bw = (step - 1.5).clamp(1.6, 5.0);
+                        let cy = seek_rect.center().y;
+                        let max_h = seek_rect.height() - 2.0;
+
+                        if dur_ms > 0 {
+                            for seg in sponsor_segs {
+                                let sx = seek_rect.left() + seek_rect.width() * ((seg.start_secs * 1000.0) as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                                let ex = seek_rect.left() + seek_rect.width() * ((seg.end_secs * 1000.0) as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                                ui.painter().rect_filled(
+                                    Rect::from_min_max(Pos2::new(sx, seek_rect.top()), Pos2::new(ex.max(sx + 3.0), seek_rect.bottom())),
+                                    CornerRadius::same(2),
+                                    Color32::from_rgba_unmultiplied(34, 197, 94, 52),
+                                );
+                            }
+                            if let Some(a) = ab_loop.0 {
+                                let a_x = seek_rect.left() + seek_rect.width() * (a as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                                let b_x = ab_loop.1.map(|b| seek_rect.left() + seek_rect.width() * (b as f32 / dur_ms as f32).clamp(0.0, 1.0)).unwrap_or(a_x + 4.0);
+                                ui.painter().rect_filled(
+                                    Rect::from_min_max(Pos2::new(a_x, seek_rect.top()), Pos2::new(b_x.max(a_x + 3.0), seek_rect.bottom())),
+                                    CornerRadius::same(2),
+                                    Color32::from_rgba_unmultiplied(56, 189, 248, 65),
+                                );
+                            }
                         }
-                        if let Some(a) = ab_loop.0 {
-                            let a_x = bar_rect.left() + bar_rect.width() * (a as f32 / dur_ms as f32).clamp(0.0, 1.0);
-                            let b_x = ab_loop.1.map(|b| bar_rect.left() + bar_rect.width() * (b as f32 / dur_ms as f32).clamp(0.0, 1.0)).unwrap_or(a_x + 4.0);
-                            ui.painter().rect_filled(
-                                Rect::from_min_max(Pos2::new(a_x, bar_rect.top() - 1.0), Pos2::new(b_x.max(a_x + 3.0), bar_rect.bottom() + 1.0)),
-                                CornerRadius::same(2),
-                                Color32::from_rgba_unmultiplied(56, 189, 248, 195),
-                            );
+
+                        for (i, &pk) in peaks.iter().enumerate() {
+                            let r = (i as f32 + 0.5) / n as f32;
+                            let h = (pk.clamp(0.08, 1.0) * max_h).max(2.5);
+                            let x = seek_rect.left() + i as f32 * step + (step - bw) * 0.5;
+                            let rect = Rect::from_min_size(Pos2::new(x, cy - h * 0.5), Vec2::new(bw, h));
+                            let in_hover_preview = hover_ratio
+                                .map(|hr| (r > progress && r <= hr) || (r < progress && r >= hr))
+                                .unwrap_or(false);
+                            let col = if in_hover_preview {
+                                blend_color(pal.accent, Color32::WHITE, 0.35)
+                            } else if r <= progress {
+                                pal.accent
+                            } else if snap.buffered_ratio > 0.0 && r <= snap.buffered_ratio {
+                                with_alpha(pal.text_muted, 118)
+                            } else {
+                                with_alpha(pal.text_muted, 58)
+                            };
+                            ui.painter().rect_filled(rect, CornerRadius::same(1), col);
                         }
-                        for bm in bookmarks {
-                            let bx = bar_rect.left() + bar_rect.width() * (bm.time_ms as f32 / dur_ms as f32).clamp(0.0, 1.0);
-                            ui.painter().circle_filled(Pos2::new(bx, bar_rect.center().y), 3.2, Color32::from_rgb(250, 204, 21));
+
+                        // Crisp playhead marker
+                        let px = seek_rect.left() + seek_rect.width() * progress;
+                        ui.painter().line_segment(
+                            [Pos2::new(px, seek_rect.top()), Pos2::new(px, seek_rect.bottom())],
+                            Stroke::new(1.8 + hov * 0.6, Color32::WHITE),
+                        );
+
+                        if dur_ms > 0 {
+                            for bm in bookmarks {
+                                let bx = seek_rect.left() + seek_rect.width() * (bm.time_ms as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                                ui.painter().circle_filled(Pos2::new(bx, seek_rect.top() + 3.0), 3.0, Color32::from_rgb(250, 204, 21));
+                            }
+                        }
+                    } else {
+                        let track_h = bar_rect.height();
+                        ui.painter().rect_filled(bar_rect, CornerRadius::same(3), pal.border_strong);
+
+                        if snap.buffered_ratio > 0.0 {
+                            let buf_w = bar_rect.width() * snap.buffered_ratio.clamp(0.0, 1.0);
+                            ui.painter().rect_filled(Rect::from_min_size(bar_rect.min, Vec2::new(buf_w, track_h)), CornerRadius::same(3), with_alpha(Color32::WHITE, 52));
+                        }
+                        if dur_ms > 0 {
+                            for seg in sponsor_segs {
+                                let sx = bar_rect.left() + bar_rect.width() * ((seg.start_secs * 1000.0) as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                                let ex = bar_rect.left() + bar_rect.width() * ((seg.end_secs * 1000.0) as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                                ui.painter().rect_filled(
+                                    Rect::from_min_max(Pos2::new(sx, bar_rect.top()), Pos2::new(ex.max(sx + 3.0), bar_rect.bottom())),
+                                    CornerRadius::same(2),
+                                    Color32::from_rgba_unmultiplied(34, 197, 94, 175),
+                                );
+                            }
+                            if let Some(a) = ab_loop.0 {
+                                let a_x = bar_rect.left() + bar_rect.width() * (a as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                                let b_x = ab_loop.1.map(|b| bar_rect.left() + bar_rect.width() * (b as f32 / dur_ms as f32).clamp(0.0, 1.0)).unwrap_or(a_x + 4.0);
+                                ui.painter().rect_filled(
+                                    Rect::from_min_max(Pos2::new(a_x, bar_rect.top() - 1.0), Pos2::new(b_x.max(a_x + 3.0), bar_rect.bottom() + 1.0)),
+                                    CornerRadius::same(2),
+                                    Color32::from_rgba_unmultiplied(56, 189, 248, 195),
+                                );
+                            }
+                            for bm in bookmarks {
+                                let bx = bar_rect.left() + bar_rect.width() * (bm.time_ms as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                                ui.painter().circle_filled(Pos2::new(bx, bar_rect.center().y), 3.2, Color32::from_rgb(250, 204, 21));
+                            }
+                        }
+
+                        let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(bar_rect.width() * progress, track_h));
+                        ui.painter().rect_filled(fill_rect, CornerRadius::same(3), pal.accent);
+                        if hov > 0.04 {
+                            ui.painter().circle_filled(Pos2::new(fill_rect.right(), bar_rect.center().y), 5.0 + hov * 1.5, Color32::WHITE);
                         }
                     }
 
-                    let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(bar_rect.width() * progress, track_h));
-                    ui.painter().rect_filled(fill_rect, CornerRadius::same(3), pal.accent);
-                    if hov > 0.04 {
-                        ui.painter().circle_filled(Pos2::new(fill_rect.right(), bar_rect.center().y), 5.0 + hov * 1.5, Color32::WHITE);
-                    }
                     if seek_resp.hovered() || seek_resp.dragged() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        if let Some(hp) = seek_resp.hover_pos() {
-                            let ratio = ((hp.x - bar_rect.left()) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
+                        if let (Some(hp), Some(ratio)) = (seek_resp.hover_pos(), hover_ratio) {
                             if dur_ms > 0 {
                                 let hover_ms = (ratio * dur_ms as f32) as u64;
                                 if seek_resp.clicked() || seek_resp.dragged() {
                                     out.seek_ms = Some(hover_ms);
                                 }
-                                let badge_pos = Pos2::new(hp.x.clamp(bar_rect.left() + 22.0, bar_rect.right() - 22.0), bar_rect.top() - 16.0);
+                                let badge_pos = Pos2::new(hp.x.clamp(bar_rect.left() + 22.0, bar_rect.right() - 22.0), bar_rect.top() - 14.0);
                                 let br = Rect::from_center_size(badge_pos, Vec2::new(44.0, 18.0));
                                 ui.painter().rect_filled(br, CornerRadius::same(5), Color32::from_rgba_unmultiplied(10, 12, 18, 232));
                                 ui.painter().text(badge_pos, egui::Align2::CENTER_CENTER, format_time_ms(hover_ms), FontId::monospace(10.5), Color32::WHITE);
@@ -200,7 +287,7 @@ pub fn show_player_bar(
                     ui.add_space(4.0);
 
                     ui.columns(3, |cols| {
-                        // LEFT: Transport + Time (no opus badge!)
+                        // LEFT: Transport + Time + Buffering Pill
                         cols[0].horizontal_centered(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
                             if icon_button(ui, Icon::SkipBack, 32.0, false, pal.accent, pal.text_muted, hov_bg, "Previous").clicked() {
@@ -235,6 +322,21 @@ pub fn show_player_bar(
                                         .monospace()
                                         .color(pal.text_muted),
                                 );
+                            }
+                            if snap.is_loading && track.is_some() {
+                                ui.add_space(6.0);
+                                egui::Frame::NONE
+                                    .fill(pal.accent_soft)
+                                    .stroke(Stroke::new(1.0_f32, with_alpha(pal.accent, 140)))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(egui::Margin::symmetric(7, 2))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            paint_app_loader(ui, 11.0, &settings.glass.loader_style, pal.accent);
+                                            ui.label(RichText::new("Buffering…").size(10.5).strong().color(pal.accent));
+                                        });
+                                    });
                             }
                         });
 
@@ -547,6 +649,14 @@ pub fn show_player_bar(
                                         }
                                     });
                                 });
+                                ui.horizontal(|ui| {
+                                    ui.label("Waveform Seekbar");
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if toggle_switch(ui, &mut settings.audio.waveform_seekbar, pal) {
+                                            out.settings_changed = true;
+                                        }
+                                    });
+                                });
                             }
                             PlayerPopover::Modes => {
                                 let mode_btn = |ui: &mut Ui, ic: Icon, lbl: &str, active: bool| -> bool {
@@ -628,6 +738,7 @@ pub fn show_now_playing_overlay(
     on_dedupe_queue: &mut bool,
     on_clear_queue: &mut bool,
     on_save_queue: &mut Option<String>,
+    on_save_queue_as_playlist: &mut bool,
     on_restore_queue: &mut Option<SavedQueueSnapshot>,
     on_delete_saved_queue: &mut Option<String>,
     on_translate_lyrics: &mut bool,
@@ -714,28 +825,66 @@ pub fn show_now_playing_overlay(
 
             match *tab {
                 NowPlayingTab::UpNext => {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if pill_button(ui, Some(Icon::Shuffle), "Shuffle Next", false, pal).clicked() { *on_shuffle_next = true; }
                         if pill_button(ui, None, "Dedupe", false, pal).clicked() { *on_dedupe_queue = true; }
+                        if !queue.is_empty() && pill_button(ui, Some(Icon::Plus), "Save as Playlist", false, pal).clicked() {
+                            *on_save_queue_as_playlist = true;
+                        }
                         if pill_button(ui, Some(Icon::Trash), "Clear", false, pal).clicked() { *on_clear_queue = true; }
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Drag any track row to reorder the queue").size(11.0).color(pal.text_muted));
+                    ui.add_space(4.0);
+                    let drag_id = egui::Id::new("np_q_drag_src");
+                    let mut drag_src: Option<usize> = ui.ctx().data_mut(|d| d.get_temp(drag_id));
+                    let mut drop_dst: Option<usize> = None;
+                    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+                    let pointer_released = ui.input(|i| i.pointer.any_released());
+
                     egui::ScrollArea::vertical().id_salt("np_q_scroll").show(ui, |ui| {
                         let qlen = queue.len();
                         for (idx, tr) in queue.iter().enumerate() {
                             let active = idx as isize == queue_index;
-                            ui.horizontal(|ui| {
+                            let is_dragged = drag_src == Some(idx);
+                            let row_resp = ui.horizontal(|ui| {
+                                let (h_rect, h_resp) = ui.allocate_exact_size(Vec2::new(18.0, 30.0), Sense::drag());
+                                let h_col = if is_dragged || h_resp.hovered() { pal.accent } else { with_alpha(pal.text_muted, 150) };
+                                for dy in [-4.0, 0.0, 4.0] {
+                                    ui.painter().line_segment(
+                                        [Pos2::new(h_rect.left() + 3.0, h_rect.center().y + dy), Pos2::new(h_rect.right() - 3.0, h_rect.center().y + dy)],
+                                        Stroke::new(1.5_f32, h_col),
+                                    );
+                                }
+                                if h_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                                }
+                                if h_resp.drag_started() {
+                                    drag_src = Some(idx);
+                                }
+
                                 let row = ui.add(
                                     egui::Button::new(
-                                        RichText::new(format!("{}. {} — {}", idx + 1, truncate_chars(&tr.title, 26), truncate_chars(&tr.artist, 18)))
+                                        RichText::new(format!("{}. {} — {}", idx + 1, truncate_chars(&tr.title, 25), truncate_chars(&tr.artist, 17)))
                                             .size(12.5)
                                             .color(if active { pal.accent } else { pal.text }),
                                     )
-                                    .fill(if active { pal.accent_soft } else { Color32::TRANSPARENT })
-                                    .stroke(Stroke::NONE)
-                                    .min_size(Vec2::new((ui.available_width() - 92.0).max(120.0), 30.0)),
+                                    .fill(if is_dragged {
+                                        with_alpha(pal.accent, 42)
+                                    } else if active {
+                                        pal.accent_soft
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(if is_dragged { Stroke::new(1.0_f32, pal.accent) } else { Stroke::NONE })
+                                    .sense(Sense::click_and_drag())
+                                    .min_size(Vec2::new((ui.available_width() - 108.0).max(110.0), 30.0)),
                                 );
-                                if row.clicked() { *on_select_queue = Some(idx); }
+                                if row.drag_started() {
+                                    drag_src = Some(idx);
+                                } else if row.clicked() && drag_src.is_none() {
+                                    *on_select_queue = Some(idx);
+                                }
                                 if idx > 0 && icon_button(ui, Icon::MoveUp, 24.0, false, pal.accent, pal.text_muted, hov_bg, "Move up").clicked() {
                                     *on_move_queue = Some((idx, idx - 1));
                                 }
@@ -746,6 +895,40 @@ pub fn show_now_playing_overlay(
                                     *on_remove_queue = Some(idx);
                                 }
                             });
+
+                            if let (Some(src), Some(pos)) = (drag_src, pointer_pos) {
+                                let rr = row_resp.response.rect;
+                                if pos.y >= rr.top() && pos.y <= rr.bottom() && pos.x >= rr.left() && pos.x <= rr.right() {
+                                    drop_dst = Some(idx);
+                                    if src != idx {
+                                        let y = if src < idx { rr.bottom() } else { rr.top() };
+                                        ui.painter().line_segment(
+                                            [Pos2::new(rr.left() + 4.0, y), Pos2::new(rr.right() - 4.0, y)],
+                                            Stroke::new(2.5_f32, pal.accent),
+                                        );
+                                        ui.painter().circle_filled(Pos2::new(rr.left() + 4.0, y), 3.5, pal.accent);
+                                    }
+                                }
+                            }
+                        }
+                    });
+
+                    if let Some(src) = drag_src {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        if pointer_released {
+                            if let Some(dst) = drop_dst {
+                                if src != dst {
+                                    *on_move_queue = Some((src, dst));
+                                }
+                            }
+                            drag_src = None;
+                        }
+                    }
+                    ui.ctx().data_mut(|d| {
+                        if let Some(s) = drag_src {
+                            d.insert_temp(drag_id, s);
+                        } else {
+                            d.remove_temp::<usize>(drag_id);
                         }
                     });
                 }

@@ -55,6 +55,7 @@ pub enum UiEvent {
     UpdateChecked(Result<AppUpdateInfo, String>),
     ArtworkLoaded { url: String, rounded: ColorImage, circle: ColorImage, palette: (Color32, Color32, Color32, Color32) },
     ArtworkFailed(String),
+    WaveformLoaded { video_id: String, peaks: Vec<f32> },
     WallpaperLoaded(ColorImage),
     TrackEnded,
     WakeMainWindow,
@@ -545,6 +546,8 @@ pub struct NativeBackend {
     pub settings: Arc<RwLock<AppSettings>>,
     pub play_generation: Arc<AtomicU64>,
     pub active_play_cancel: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
+    pub download_sem: Arc<tokio::sync::Semaphore>,
+    pub active_dl_vids: Arc<Mutex<HashSet<String>>>,
     pub tx: Sender<UiEvent>,
     pub rx: Mutex<Option<Receiver<UiEvent>>>,
     pub repaint_ctx: Arc<RwLock<Option<egui::Context>>>,
@@ -675,6 +678,8 @@ impl NativeBackend {
             settings: Arc::new(RwLock::new(initial_settings)),
             play_generation: Arc::new(AtomicU64::new(0)),
             active_play_cancel: Arc::new(Mutex::new(None)),
+            download_sem: Arc::new(tokio::sync::Semaphore::new(2)),
+            active_dl_vids: Arc::new(Mutex::new(HashSet::new())),
             tx,
             rx: Mutex::new(Some(rx)),
             repaint_ctx,
@@ -855,18 +860,77 @@ impl NativeBackend {
         });
     }
 
-    pub fn preload_next(self: &Arc<Self>, video_id: String) {
-        if video_id.starts_with("localfile_") || video_id.starts_with("live_") {
-            return;
-        }
-        if self.cache.cached_file_for(&video_id).is_some() {
+    /// Pre-warms the next 2 tracks in the queue: resolves stream URLs for both AND pre-caches the immediate next track's audio for <100ms instant start!
+    pub fn preload_upcoming(self: &Arc<Self>, video_ids: Vec<String>) {
+        let valid: Vec<String> = video_ids
+            .into_iter()
+            .filter(|v| !v.is_empty() && !v.starts_with("localfile_") && !v.starts_with("live_"))
+            .take(2)
+            .collect();
+        if valid.is_empty() {
             return;
         }
         let b = Arc::clone(self);
         self.rt.spawn(async move {
             let quality = b.settings.read().unwrap().audio.streaming_quality.clone();
-            let (_tx, mut rx) = tokio::sync::watch::channel(false);
-            let _ = b.ytdlp.resolve_audio_stream_cancellable(&video_id, &quality, &mut rx).await;
+            for (idx, vid) in valid.into_iter().enumerate() {
+                if b.cache.cached_file_for(&vid).is_some() {
+                    continue;
+                }
+                let (_tx, mut rx) = tokio::sync::watch::channel(false);
+                if let Ok(resolved) = b.ytdlp.resolve_audio_stream_cancellable(&vid, &quality, &mut rx).await {
+                    // For the immediate next track (idx == 0), also warm its disk cache so Next / gapless starts instantly!
+                    if idx == 0 {
+                        let max_mb = b.settings.read().unwrap().downloads.max_cache_mb;
+                        let _ = b
+                            .cache
+                            .download_full_ranged(
+                                &vid,
+                                &resolved.ext,
+                                &resolved.url,
+                                &resolved.http_headers,
+                                b.auth.cookie_header(),
+                                max_mb,
+                            )
+                            .await;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Computes a 120-bar SoundCloud-style waveform peak profile in the background once the track file is local/cached.
+    pub fn fetch_waveform(self: &Arc<Self>, track: Track) {
+        if track.video_id.starts_with("live_") {
+            return;
+        }
+        let b = Arc::clone(self);
+        self.rt.spawn(async move {
+            let Some(ffmpeg) = b.binaries.resolve_ffmpeg() else { return; };
+            // Wait up to 8s for progressive caching to finish on newly streamed tracks
+            let mut file_path = track
+                .local_path
+                .as_ref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .or_else(|| b.cache.cached_file_for(&track.video_id));
+            if file_path.is_none() {
+                for _ in 0..8 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    file_path = b.cache.cached_file_for(&track.video_id);
+                    if file_path.is_some() {
+                        break;
+                    }
+                }
+            }
+            let Some(path) = file_path else { return; };
+            let vid = track.video_id.clone();
+            let audio = b.audio.clone();
+            if let Ok(Ok(peaks)) = tokio::task::spawn_blocking(move || audio.compute_waveform_peaks(&vid, &path, &ffmpeg)).await {
+                if !peaks.is_empty() {
+                    b.emit(UiEvent::WaveformLoaded { video_id: track.video_id, peaks });
+                }
+            }
         });
     }
 
@@ -1205,6 +1269,26 @@ impl NativeBackend {
     }
 
     pub fn enqueue_download(self: &Arc<Self>, track: Track) {
+        self.enqueue_download_inner(track, false);
+    }
+
+    fn enqueue_download_inner(self: &Arc<Self>, track: Track, silent: bool) {
+        if track.video_id.starts_with("localfile_") || track.video_id.starts_with("live_") {
+            return;
+        }
+        // Skip if already downloaded on disk or already queued/downloading
+        if let Some(local) = self.db.get_track(&track.video_id).ok().flatten().and_then(|t| t.local_path) {
+            if PathBuf::from(&local).is_file() {
+                return;
+            }
+        }
+        {
+            let mut active = self.active_dl_vids.lock().unwrap();
+            if !active.insert(track.video_id.clone()) {
+                return;
+            }
+        }
+
         let b = Arc::clone(self);
         self.rt.spawn(async move {
             let settings = b.settings.read().unwrap().clone();
@@ -1218,8 +1302,8 @@ impl NativeBackend {
                 album: track.album.clone(),
                 thumbnail: track.thumbnail.clone(),
                 duration_secs: track.duration_secs,
-                status: "downloading".to_string(),
-                progress: 12.0,
+                status: "queued".to_string(),
+                progress: 0.0,
                 speed: String::new(),
                 eta: String::new(),
                 format: settings.downloads.format.clone(),
@@ -1229,7 +1313,23 @@ impl NativeBackend {
             };
             let _ = b.db.upsert_download(&item);
             b.emit(UiEvent::DownloadsLoaded(b.db.list_downloads().unwrap_or_default()));
-            b.emit(UiEvent::Toast(format!("Downloading \"{}\"...", track.title)));
+            if !silent {
+                b.emit(UiEvent::Toast(format!("Queued download: \"{}\"", track.title)));
+            }
+
+            // Throttle to max 2 parallel downloads so auto-downloading a 100-song playlist stays silky smooth!
+            let _permit = match b.download_sem.acquire().await {
+                Ok(p) => p,
+                Err(_) => {
+                    b.active_dl_vids.lock().unwrap().remove(&track.video_id);
+                    return;
+                }
+            };
+
+            item.status = "downloading".to_string();
+            item.progress = 18.0;
+            let _ = b.db.upsert_download(&item);
+            b.emit(UiEvent::DownloadsLoaded(b.db.list_downloads().unwrap_or_default()));
 
             let dir = if settings.downloads.directory.trim().is_empty() {
                 dirs::audio_dir().unwrap_or_else(|| PathBuf::from(".")).join("LiquidYTM")
@@ -1245,14 +1345,70 @@ impl NativeBackend {
                     let _ = b.db.upsert_download(&item);
                     let _ = b.db.mark_track_downloaded(&track.video_id, &path.to_string_lossy(), None, None);
                     b.emit(UiEvent::DownloadsLoaded(b.db.list_downloads().unwrap_or_default()));
-                    b.emit(UiEvent::Toast(format!("Downloaded \"{}\"", track.title)));
+                    if !silent {
+                        b.emit(UiEvent::Toast(format!("Downloaded \"{}\"", track.title)));
+                    }
                 }
                 Err(e) => {
                     item.status = "failed".to_string();
                     item.error = Some(e.to_string());
                     let _ = b.db.upsert_download(&item);
                     b.emit(UiEvent::DownloadsLoaded(b.db.list_downloads().unwrap_or_default()));
-                    b.emit(UiEvent::Toast(format!("Download failed: {e}")));
+                    if !silent {
+                        b.emit(UiEvent::Toast(format!("Download failed: {e}")));
+                    }
+                }
+            }
+            b.active_dl_vids.lock().unwrap().remove(&track.video_id);
+        });
+    }
+
+    /// Queues every un-downloaded song in `tracks` cleanly (deduplicated & semaphore-throttled).
+    pub fn enqueue_playlist_downloads(self: &Arc<Self>, playlist_title: String, tracks: Vec<Track>) {
+        let mut queued = 0usize;
+        for tr in tracks {
+            if tr.video_id.starts_with("localfile_") || tr.video_id.starts_with("live_") {
+                continue;
+            }
+            let already_dl = self
+                .db
+                .get_track(&tr.video_id)
+                .ok()
+                .flatten()
+                .and_then(|t| t.local_path)
+                .map(|p| PathBuf::from(p).is_file())
+                .unwrap_or(false);
+            if !already_dl {
+                self.enqueue_download_inner(tr, true);
+                queued += 1;
+            }
+        }
+        if queued > 0 {
+            self.emit(UiEvent::Toast(format!("Auto-downloading {queued} new song(s) from \"{playlist_title}\"")));
+        }
+    }
+
+    /// Background Smart Offline Sync: checks all playlists marked for Auto-Download and downloads any missing tracks!
+    pub fn sync_smart_playlists(self: &Arc<Self>) {
+        let b = Arc::clone(self);
+        self.rt.spawn(async move {
+            let (enabled, ids) = {
+                let s = b.settings.read().unwrap();
+                (s.downloads.smart_downloads, s.downloads.smart_playlist_ids.clone())
+            };
+            if !enabled || ids.is_empty() {
+                return;
+            }
+            for id in ids {
+                let detail = if id.starts_with("local_") {
+                    b.db.get_local_playlist_tracks(&id).ok().map(|(title, _, tracks)| (title, tracks))
+                } else if id == "LM" || id == "VLLM" {
+                    b.innertube.get_liked_songs().await.ok().map(|d| (d.title, d.tracks))
+                } else {
+                    b.innertube.get_playlist(&id).await.ok().map(|d| (d.title, d.tracks))
+                };
+                if let Some((title, tracks)) = detail {
+                    b.enqueue_playlist_downloads(title, tracks);
                 }
             }
         });

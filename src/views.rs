@@ -43,6 +43,9 @@ pub enum ViewAction {
     StartRadio(Track),
     LikeTrack(Track),
     DownloadTrack(Track),
+    DownloadPlaylist(String, Vec<Track>),
+    ToggleAutoDownloadPlaylist(String, String, Vec<Track>),
+    SyncSmartDownloads,
     OpenAddToPlaylist(Track),
     CopyTrackLink(Track),
     RefreshHome(Option<String>),
@@ -657,6 +660,7 @@ pub fn show_playlist_view(
     filter_text: &mut String,
     sort_key: &mut usize,
     is_pinned: bool,
+    is_auto_download: bool,
 ) {
     if loading {
         page_loader_center(ui, vctx.loader_style, "Loading playlist...", vctx.pal);
@@ -722,8 +726,22 @@ pub fn show_playlist_view(
                             vctx.actions.push(ViewAction::Toast("No duplicates found in this playlist".to_string()));
                         }
                     }
-                    if pill_button(ui, Some(Icon::MoveTop), if *reorder_mode { "Done Reordering" } else { "Reorder / Top #1" }, *reorder_mode, vctx.pal).clicked() {
+                    if pill_button(ui, Some(Icon::MoveTop), if *reorder_mode { "Done Reordering" } else { "Reorder / Drag" }, *reorder_mode, vctx.pal).clicked() {
                         *reorder_mode = !*reorder_mode;
+                    }
+                    if !pl.tracks.is_empty() && pill_button(ui, Some(Icon::Download), "Download All", false, vctx.pal).clicked() {
+                        vctx.actions.push(ViewAction::DownloadPlaylist(pl.title.clone(), pl.tracks.clone()));
+                    }
+                    if !pl.id.starts_with("smart_") {
+                        let auto_lbl = if is_auto_download { "Auto-Download: ON" } else { "Auto-Download" };
+                        let auto_ic = if is_auto_download { Icon::Check } else { Icon::Refresh };
+                        if pill_button(ui, Some(auto_ic), auto_lbl, is_auto_download, vctx.pal).clicked() {
+                            vctx.actions.push(ViewAction::ToggleAutoDownloadPlaylist(
+                                pl.id.clone(),
+                                pl.title.clone(),
+                                pl.tracks.clone(),
+                            ));
+                        }
                     }
                     if pill_button(ui, Some(Icon::Pin), if is_pinned { "Pinned" } else { "Pin to Home" }, is_pinned, vctx.pal).clicked() {
                         vctx.actions.push(ViewAction::TogglePin(PinnedItem {
@@ -773,23 +791,112 @@ pub fn show_playlist_view(
     }
 
     let len = pl.tracks.len();
+    let dnd_enabled = *reorder_mode && q.is_empty() && *sort_key == 0 && len > 1;
+    let drag_id = Id::new(("pl_drag_src", &pl.id));
+    let mut drag_src: Option<usize> = if dnd_enabled {
+        ui.ctx().data_mut(|d| d.get_temp(drag_id))
+    } else {
+        None
+    };
+    let mut drop_dst: Option<usize> = None;
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    let pointer_released = ui.input(|i| i.pointer.any_released());
+
+    if dnd_enabled {
+        ui.label(
+            RichText::new("Drag the ≡ handle on the left of any song (or use arrows) to reorder tracks")
+                .size(11.5)
+                .color(vctx.pal.accent),
+        );
+        ui.add_space(6.0);
+    }
+
     for (orig_idx, tr) in visible {
         let tex = vctx.tex(&tr.thumbnail, false);
         let is_cur = vctx.current_track_id == Some(tr.video_id.as_str());
-        let act = track_row(
-            ui,
-            Id::new(("pl_row", &pl.id, orig_idx, &tr.video_id)),
-            tr,
-            tex,
-            is_cur,
-            vctx.is_playing,
-            false,
-            *reorder_mode,
-            orig_idx > 0,
-            orig_idx + 1 < len,
-            pl.is_local && !pl.id.starts_with("smart_"),
-            vctx.pal,
-        );
+        let is_dragged = drag_src == Some(orig_idx);
+
+        let mut act = TrackRowAction::None;
+        let row_rect = if dnd_enabled {
+            let hr = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (h_rect, h_resp) = ui.allocate_exact_size(Vec2::new(24.0, 56.0), Sense::drag());
+                let h_col = if is_dragged || h_resp.hovered() {
+                    vctx.pal.accent
+                } else {
+                    with_alpha(vctx.pal.text_muted, 165)
+                };
+                for dy in [-5.0, 0.0, 5.0] {
+                    ui.painter().line_segment(
+                        [Pos2::new(h_rect.left() + 5.0, h_rect.center().y + dy), Pos2::new(h_rect.right() - 5.0, h_rect.center().y + dy)],
+                        Stroke::new(1.8_f32, h_col),
+                    );
+                }
+                if h_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                }
+                if h_resp.drag_started() {
+                    drag_src = Some(orig_idx);
+                }
+                act = track_row(
+                    ui,
+                    Id::new(("pl_row", &pl.id, orig_idx, &tr.video_id)),
+                    tr,
+                    tex,
+                    is_cur,
+                    vctx.is_playing,
+                    false,
+                    *reorder_mode,
+                    orig_idx > 0,
+                    orig_idx + 1 < len,
+                    pl.is_local && !pl.id.starts_with("smart_"),
+                    vctx.pal,
+                );
+            });
+            hr.response.rect
+        } else {
+            let start_y = ui.cursor().top();
+            act = track_row(
+                ui,
+                Id::new(("pl_row", &pl.id, orig_idx, &tr.video_id)),
+                tr,
+                tex,
+                is_cur,
+                vctx.is_playing,
+                false,
+                *reorder_mode,
+                orig_idx > 0,
+                orig_idx + 1 < len,
+                pl.is_local && !pl.id.starts_with("smart_"),
+                vctx.pal,
+            );
+            Rect::from_min_max(Pos2::new(ui.min_rect().left(), start_y), Pos2::new(ui.min_rect().right(), ui.cursor().top()))
+        };
+
+        if dnd_enabled {
+            if is_dragged {
+                ui.painter().rect_stroke(
+                    row_rect,
+                    CornerRadius::same(10),
+                    Stroke::new(1.5_f32, vctx.pal.accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if let (Some(src), Some(pos)) = (drag_src, pointer_pos) {
+                if pos.y >= row_rect.top() && pos.y <= row_rect.bottom() && pos.x >= row_rect.left() && pos.x <= row_rect.right() {
+                    drop_dst = Some(orig_idx);
+                    if src != orig_idx {
+                        let y = if src < orig_idx { row_rect.bottom() } else { row_rect.top() };
+                        ui.painter().line_segment(
+                            [Pos2::new(row_rect.left() + 4.0, y), Pos2::new(row_rect.right() - 4.0, y)],
+                            Stroke::new(2.5_f32, vctx.pal.accent),
+                        );
+                        ui.painter().circle_filled(Pos2::new(row_rect.left() + 4.0, y), 4.0, vctx.pal.accent);
+                    }
+                }
+            }
+        }
+
         match act {
             TrackRowAction::MoveTop if orig_idx > 0 => {
                 let mut next = pl.tracks.clone();
@@ -812,6 +919,30 @@ pub fn show_playlist_view(
             }
             other => dispatch_row_action(vctx, other, tr.clone(), Some(pl.tracks.clone())),
         }
+    }
+
+    if dnd_enabled {
+        if let Some(src) = drag_src {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if pointer_released {
+                if let Some(dst) = drop_dst {
+                    if src != dst && src < pl.tracks.len() && dst < pl.tracks.len() {
+                        let mut next = pl.tracks.clone();
+                        let item = next.remove(src);
+                        next.insert(dst, item);
+                        vctx.actions.push(ViewAction::ReorderPlaylist { id: pl.id.clone(), tracks: next });
+                    }
+                }
+                drag_src = None;
+            }
+        }
+        ui.ctx().data_mut(|d| {
+            if let Some(s) = drag_src {
+                d.insert_temp(drag_id, s);
+            } else {
+                d.remove_temp::<usize>(drag_id);
+            }
+        });
     }
 }
 

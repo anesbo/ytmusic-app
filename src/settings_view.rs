@@ -6,7 +6,10 @@ use crate::data::{
 };
 use crate::icons::Icon;
 use crate::logger;
-use crate::models::{AccountInfo, AppSettings, AppUpdateInfo, AudioDeviceInfo, BinaryStatus, CacheStats};
+use crate::models::{
+    AccountInfo, AppSettings, AppUpdateInfo, AudioDeviceInfo, BinaryStatus, CacheStats,
+    LocalPlaylistSummary, ShelfItem,
+};
 use crate::theme::{color_to_hex, paint_app_loader, parse_hex};
 use crate::views::{ViewAction, ViewCtx};
 use crate::widgets::{collapsible_section, pill_button, sleek_slider, styled_search_input, toggle_switch};
@@ -22,6 +25,8 @@ pub fn show_settings_view(
     binaries: Option<&BinaryStatus>,
     cache_stats: Option<&CacheStats>,
     update_info: Option<&AppUpdateInfo>,
+    local_playlists: &[LocalPlaylistSummary],
+    remote_playlists: &[ShelfItem],
     cookie_input: &mut String,
     autoeq_query: &mut String,
     preset_code_input: &mut String,
@@ -389,7 +394,8 @@ pub fn show_settings_view(
                     ("Auto-pause on headphones disconnect", &mut settings.audio.auto_pause_on_device_change),
                     ("Auto-resume when headphones reconnect", &mut settings.audio.auto_resume_on_device_reconnect),
                     ("SponsorBlock auto-skip intros/outros", &mut settings.audio.sponsorblock_enabled),
-                    ("Gapless pre-buffering", &mut settings.audio.gapless),
+                    ("Gapless pre-buffering (pre-warms next 2 songs)", &mut settings.audio.gapless),
+                    ("Interactive Waveform Seekbar", &mut settings.audio.waveform_seekbar),
                 ] {
                     ui.horizontal(|ui| {
                         ui.label(lbl);
@@ -635,6 +641,71 @@ pub fn show_settings_view(
                         }
                     });
                 }
+            });
+            ui.add_space(8.0);
+
+            let smart_sum = if settings.downloads.smart_downloads {
+                format!("ON • {} playlist(s)", settings.downloads.smart_playlist_ids.len())
+            } else {
+                "Off".to_string()
+            };
+            collapsible_section(ui, "set_smart_dl", Icon::Refresh, "Auto-Download Playlists (Offline Sync)", &smart_sum, vctx.pal, |ui| {
+                ui.label(
+                    RichText::new("Automatically download any new or missing songs in selected playlists on startup and whenever you open them (2 concurrent downloads max).")
+                        .size(12.0)
+                        .color(vctx.pal.text_muted),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Enable Automatic Playlist Downloads");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if toggle_switch(ui, &mut settings.downloads.smart_downloads, vctx.pal) {
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                            if settings.downloads.smart_downloads {
+                                vctx.actions.push(ViewAction::SyncSmartDownloads);
+                            }
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if pill_button(ui, Some(Icon::Refresh), "Sync Auto-Download Playlists Now", settings.downloads.smart_downloads, vctx.pal).clicked() {
+                        if !settings.downloads.smart_downloads {
+                            settings.downloads.smart_downloads = true;
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                        vctx.actions.push(ViewAction::SyncSmartDownloads);
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Select Playlists to Keep Downloaded Offline").size(12.5).strong());
+                ui.add_space(4.0);
+                let mut candidates: Vec<(String, String)> = vec![("LM".to_string(), "Liked Music".to_string())];
+                for pl in remote_playlists {
+                    if !candidates.iter().any(|(id, _)| id == &pl.id) {
+                        candidates.push((pl.id.clone(), pl.title.clone()));
+                    }
+                }
+                for pl in local_playlists {
+                    if !candidates.iter().any(|(id, _)| id == &pl.id) {
+                        candidates.push((pl.id.clone(), format!("{} (Local)", pl.title)));
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for (pid, title) in candidates {
+                        let active = settings.downloads.smart_playlist_ids.iter().any(|x| x == &pid);
+                        if pill_button(ui, if active { Some(Icon::Check) } else { Some(Icon::Plus) }, &title, active, vctx.pal).clicked() {
+                            if active {
+                                settings.downloads.smart_playlist_ids.retain(|x| x != &pid);
+                            } else {
+                                settings.downloads.smart_playlist_ids.push(pid);
+                                settings.downloads.smart_downloads = true;
+                                vctx.actions.push(ViewAction::SyncSmartDownloads);
+                            }
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    }
+                });
             });
         }
         4 => {
