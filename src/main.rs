@@ -49,7 +49,7 @@ use crate::overlays::{
 use crate::settings_view::show_settings_view;
 use crate::theme::{
     apply_egui_style, glass_panel_frame, install_native_fonts, paint_ambient_mesh,
-    paint_brand_logo, paint_specular_top, palette_from_settings, with_alpha,
+    paint_app_loader, paint_brand_logo, paint_specular_top, palette_from_settings, with_alpha,
 };
 use crate::views::{
     show_artist_view, show_downloads_view, show_explore_view, show_galaxy_view, show_home_view,
@@ -680,6 +680,9 @@ impl LiquidYtmApp {
                     self.backend.sync_smart_playlists();
                     self.toast("Syncing auto-download playlists...", now);
                 }
+                ViewAction::CancelDownload(id) => self.backend.cancel_download(id),
+                ViewAction::CancelAllDownloads => self.backend.cancel_all_downloads(),
+                ViewAction::RemoveDownloadEntry(id) => self.backend.remove_download_entry(id),
                 ViewAction::OpenAddToPlaylist(tr) => self.add_track_modal = Some(tr),
                 ViewAction::CopyTrackLink(tr) => {
                     ctx.copy_text(format!("https://music.youtube.com/watch?v={}", tr.video_id));
@@ -839,7 +842,19 @@ impl eframe::App for LiquidYtmApp {
         self.snap = self.backend.snapshot();
         let win_focused = ctx.input(|i| i.focused);
         let win_minimized = ctx.input(|i| i.viewport().minimized == Some(true));
-        if self.snap.is_loading {
+        let active_dl_count = self
+            .downloads
+            .iter()
+            .filter(|d| d.status == "downloading" || d.status == "queued")
+            .count();
+        let active_dl_title = self
+            .downloads
+            .iter()
+            .find(|d| d.status == "downloading")
+            .or_else(|| self.downloads.iter().find(|d| d.status == "queued"))
+            .map(|d| d.title.clone());
+
+        if self.snap.is_loading || (active_dl_count > 0 && win_focused && !win_minimized) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         } else if self.snap.is_playing {
             let interval_ms = if win_minimized && !self.island_open && !self.mini_player_open && !self.lyrics_overlay_open {
@@ -1167,7 +1182,8 @@ impl eframe::App for LiquidYtmApp {
 
                     ui.add_space(18.0);
                     // Sleek Pill Search Box with vector magnifying glass + Ctrl+K badge
-                    let sw = (ui.available_width() - 290.0).clamp(180.0, 400.0);
+                    let right_reserve = if active_dl_count > 0 { 470.0 } else { 290.0 };
+                    let sw = (ui.available_width() - right_reserve).clamp(160.0, 400.0);
                     let sr_resp = egui::Frame::NONE
                         .fill(pal.panel_glass)
                         .stroke(Stroke::new(1.0_f32, pal.border_strong))
@@ -1236,6 +1252,38 @@ impl eframe::App for LiquidYtmApp {
                         };
                         if pill_button(ui, Some(Icon::User), &truncate_chars(&acc_lbl, 14), false, pal).clicked() {
                             self.navigate(Route::Settings { tab: 4 });
+                        }
+                        if active_dl_count > 0 {
+                            ui.add_space(4.0);
+                            let dl_lbl = if active_dl_count == 1 {
+                                format!("Downloading {}", truncate_chars(active_dl_title.as_deref().unwrap_or("song"), 14))
+                            } else {
+                                format!("Downloading ({active_dl_count})")
+                            };
+                            egui::Frame::NONE
+                                .fill(pal.accent_soft)
+                                .stroke(Stroke::new(1.0_f32, with_alpha(pal.accent, 150)))
+                                .corner_radius(CornerRadius::same(14))
+                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        if icon_button(ui, Icon::Close, 18.0, false, Color32::from_rgb(248, 113, 113), pal.accent, Color32::from_rgba_unmultiplied(244, 63, 94, 70), "Cancel all active downloads").clicked() {
+                                            self.backend.cancel_all_downloads();
+                                        }
+                                        let lbl_resp = ui.add(
+                                            egui::Label::new(RichText::new(&dl_lbl).size(11.5).strong().color(pal.accent))
+                                                .sense(Sense::click()),
+                                        );
+                                        if lbl_resp.hovered() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if lbl_resp.clicked() {
+                                            self.navigate(Route::Downloads);
+                                        }
+                                        paint_app_loader(ui, 12.0, &self.settings.glass.loader_style, pal.accent);
+                                    });
+                                });
                         }
                     });
                 });
@@ -1429,7 +1477,12 @@ impl eframe::App for LiquidYtmApp {
                             if self.galaxy_enabled && nav_item(ui, Icon::Sparkles, "Music Galaxy", matches!(cur, Route::Galaxy)) { self.navigate(Route::Galaxy); }
                             if nav_item(ui, Icon::Library, "Library", matches!(cur, Route::Library { .. })) { self.navigate(Route::Library { tab: 0 }); }
                             if !hidden_sb.iter().any(|x| x == "stats") && nav_item(ui, Icon::BarChart, "Stats", matches!(cur, Route::Stats)) { self.navigate(Route::Stats); }
-                            if !hidden_sb.iter().any(|x| x == "downloads") && nav_item(ui, Icon::Download, "Downloads", matches!(cur, Route::Downloads)) { self.navigate(Route::Downloads); }
+                            let dl_sb_lbl = if active_dl_count > 0 {
+                                format!("Downloads ({active_dl_count})")
+                            } else {
+                                "Downloads".to_string()
+                            };
+                            if !hidden_sb.iter().any(|x| x == "downloads") && nav_item(ui, Icon::Download, &dl_sb_lbl, matches!(cur, Route::Downloads)) { self.navigate(Route::Downloads); }
                             if nav_item(ui, Icon::Settings, "Settings", matches!(cur, Route::Settings { .. })) { self.navigate(Route::Settings { tab: 0 }); }
 
                             ui.add_space(6.0);

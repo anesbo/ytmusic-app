@@ -46,6 +46,9 @@ pub enum ViewAction {
     DownloadPlaylist(String, Vec<Track>),
     ToggleAutoDownloadPlaylist(String, String, Vec<Track>),
     SyncSmartDownloads,
+    CancelDownload(String),
+    CancelAllDownloads,
+    RemoveDownloadEntry(String),
     OpenAddToPlaylist(Track),
     CopyTrackLink(Track),
     RefreshHome(Option<String>),
@@ -1501,47 +1504,160 @@ pub fn show_galaxy_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, tracks: &[Track]) {
 }
 
 pub fn show_downloads_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, downloads: &[DownloadItem]) {
-    ui.label(RichText::new("OFFLINE DOWNLOADS").size(10.5).color(vctx.pal.text_muted));
-    ui.label(RichText::new("Downloads").size(24.0).strong());
-    ui.add_space(10.0);
-    if downloads.is_empty() {
-        ui.label(RichText::new("Click the download icon on any track to save it offline.").color(vctx.pal.text_muted));
-        return;
-    }
-    for dl in downloads {
-        glass_panel_frame(vctx.pal, 10).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(&dl.title).size(13.5).strong());
-                    ui.label(RichText::new(format!("{} • {} ({:.0}%)", dl.artist, dl.status, dl.progress)).size(11.5).color(vctx.pal.text_muted));
-                });
-                if dl.status == "completed" {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if pill_button(ui, Some(Icon::Play), "Play", true, vctx.pal).clicked() {
-                            let tr = Track {
-                                video_id: dl.video_id.clone(),
-                                title: dl.title.clone(),
-                                artist: dl.artist.clone(),
-                                artist_id: None,
-                                album: dl.album.clone(),
-                                album_id: None,
-                                duration_secs: dl.duration_secs,
-                                thumbnail: dl.thumbnail.clone(),
-                                is_explicit: false,
-                                like_status: None,
-                                loudness_db: None,
-                                local_path: dl.file_path.clone(),
-                                is_downloaded: true,
-                                codec: Some(dl.format.clone()),
-                                bitrate_kbps: None,
-                                set_video_id: None,
-                            };
-                            vctx.actions.push(ViewAction::PlayTrack(tr, None));
-                        }
-                    });
+    let active_list: Vec<&DownloadItem> = downloads
+        .iter()
+        .filter(|d| d.status == "downloading" || d.status == "queued")
+        .collect();
+    let history_list: Vec<&DownloadItem> = downloads
+        .iter()
+        .filter(|d| d.status != "downloading" && d.status != "queued")
+        .collect();
+
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new("OFFLINE DOWNLOADS").size(10.5).color(vctx.pal.text_muted));
+            ui.label(RichText::new("Downloads").size(24.0).strong());
+        });
+        if !active_list.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if pill_button(
+                    ui,
+                    Some(Icon::Close),
+                    &format!("Cancel All ({})", active_list.len()),
+                    true,
+                    vctx.pal,
+                )
+                .clicked()
+                {
+                    vctx.actions.push(ViewAction::CancelAllDownloads);
                 }
             });
+        }
+    });
+    ui.add_space(12.0);
+
+    if downloads.is_empty() {
+        ui.label(RichText::new("Click the download icon on any track or playlist to save it offline.").color(vctx.pal.text_muted));
+        return;
+    }
+
+    if !active_list.is_empty() {
+        ui.horizontal(|ui| {
+            paint_app_loader(ui, 14.0, vctx.loader_style, vctx.pal.accent);
+            ui.label(
+                RichText::new(format!("Active & Queued ({})", active_list.len()))
+                    .size(15.0)
+                    .strong()
+                    .color(vctx.pal.accent),
+            );
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
+        let t = ui.input(|i| i.time) as f32;
+        for dl in active_list {
+            let is_active = dl.status == "downloading";
+            let tex = vctx.tex(&dl.thumbnail, false);
+            glass_panel_frame(vctx.pal, 11)
+                .stroke(Stroke::new(1.0_f32, if is_active { with_alpha(vctx.pal.accent, 140) } else { vctx.pal.border }))
+                .inner_margin(egui::Margin::symmetric(14, 12))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (ar, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                        paint_artwork(ui.painter(), ar, tex, false, vctx.pal);
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.set_width((ui.available_width() - 110.0).max(160.0));
+                            ui.label(RichText::new(&dl.title).size(13.5).strong());
+                            let status_txt = if is_active {
+                                format!("{} • Downloading… ({})", dl.artist, dl.format.to_uppercase())
+                            } else {
+                                format!("{} • Queued (waiting for slot)", dl.artist)
+                            };
+                            ui.label(RichText::new(status_txt).size(11.5).color(if is_active { vctx.pal.accent } else { vctx.pal.text_muted }));
+                            ui.add_space(5.0);
+                            // Animated live progress bar so you can immediately see active download activity
+                            let (bar_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(360.0), 5.0), Sense::hover());
+                            ui.painter().rect_filled(bar_r, CornerRadius::same(3), vctx.pal.border_strong);
+                            if is_active {
+                                let phase = (t * 0.75).fract();
+                                let seg_w = bar_r.width() * 0.34;
+                                let sx = bar_r.left() + (bar_r.width() + seg_w) * phase - seg_w;
+                                let fill_r = Rect::from_min_max(
+                                    Pos2::new(sx.max(bar_r.left()), bar_r.top()),
+                                    Pos2::new((sx + seg_w).min(bar_r.right()), bar_r.bottom()),
+                                );
+                                if fill_r.width() > 1.0 {
+                                    ui.painter().rect_filled(fill_r, CornerRadius::same(3), vctx.pal.accent);
+                                }
+                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                            } else {
+                                let qw = bar_r.width() * 0.12;
+                                ui.painter().rect_filled(Rect::from_min_size(bar_r.min, Vec2::new(qw, 5.0)), CornerRadius::same(3), with_alpha(vctx.pal.text_muted, 110));
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if pill_button(ui, Some(Icon::Close), "Cancel", false, vctx.pal).clicked() {
+                                vctx.actions.push(ViewAction::CancelDownload(dl.id.clone()));
+                            }
+                        });
+                    });
+                });
+            ui.add_space(6.0);
+        }
+        ui.add_space(12.0);
+    }
+
+    if !history_list.is_empty() {
+        ui.label(RichText::new(format!("Completed & History ({})", history_list.len())).size(15.0).strong());
+        ui.add_space(8.0);
+        let hov_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 18);
+        for dl in history_list {
+            let tex = vctx.tex(&dl.thumbnail, false);
+            glass_panel_frame(vctx.pal, 10).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (ar, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                    paint_artwork(ui.painter(), ar, tex, false, vctx.pal);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&dl.title).size(13.5).strong());
+                        let sub = if dl.status == "failed" {
+                            format!("{} • Failed: {}", dl.artist, dl.error.as_deref().unwrap_or("Error"))
+                        } else {
+                            format!("{} • {} ({})", dl.artist, dl.status, dl.format.to_uppercase())
+                        };
+                        let col = if dl.status == "failed" { Color32::from_rgb(248, 113, 113) } else { vctx.pal.text_muted };
+                        ui.label(RichText::new(sub).size(11.5).color(col));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, Icon::Close, 26.0, false, vctx.pal.accent, vctx.pal.text_muted, hov_bg, "Remove from list").clicked() {
+                            vctx.actions.push(ViewAction::RemoveDownloadEntry(dl.id.clone()));
+                        }
+                        if dl.status == "completed" {
+                            if pill_button(ui, Some(Icon::Play), "Play", true, vctx.pal).clicked() {
+                                let tr = Track {
+                                    video_id: dl.video_id.clone(),
+                                    title: dl.title.clone(),
+                                    artist: dl.artist.clone(),
+                                    artist_id: None,
+                                    album: dl.album.clone(),
+                                    album_id: None,
+                                    duration_secs: dl.duration_secs,
+                                    thumbnail: dl.thumbnail.clone(),
+                                    is_explicit: false,
+                                    like_status: None,
+                                    loudness_db: None,
+                                    local_path: dl.file_path.clone(),
+                                    is_downloaded: true,
+                                    codec: Some(dl.format.clone()),
+                                    bitrate_kbps: None,
+                                    set_video_id: None,
+                                };
+                                vctx.actions.push(ViewAction::PlayTrack(tr, None));
+                            }
+                        }
+                    });
+                });
+            });
+            ui.add_space(6.0);
+        }
     }
 }

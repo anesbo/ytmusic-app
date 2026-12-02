@@ -548,6 +548,7 @@ pub struct NativeBackend {
     pub active_play_cancel: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
     pub download_sem: Arc<tokio::sync::Semaphore>,
     pub active_dl_vids: Arc<Mutex<HashSet<String>>>,
+    pub active_dl_cancels: Arc<Mutex<HashMap<String, (String, tokio::sync::watch::Sender<bool>)>>>,
     pub tx: Sender<UiEvent>,
     pub rx: Mutex<Option<Receiver<UiEvent>>>,
     pub repaint_ctx: Arc<RwLock<Option<egui::Context>>>,
@@ -574,6 +575,14 @@ impl NativeBackend {
         let _ = std::fs::create_dir_all(&default_music_dir);
 
         let db = Arc::new(Database::open(&app_data_dir.join("liquidytm.db"))?);
+        // Clean up any stale in-progress/queued download rows left from a previous app shutdown
+        if let Ok(prev_dls) = db.list_downloads() {
+            for dl in prev_dls {
+                if dl.status == "queued" || dl.status == "downloading" {
+                    let _ = db.delete_download(&dl.id);
+                }
+            }
+        }
         let initial_settings = db.load_settings(&default_music_dir.to_string_lossy())?;
         let binaries = Arc::new(BinaryManager::new(&app_data_dir)?);
         let auth = Arc::new(AuthManager::new(&app_data_dir)?);
@@ -680,6 +689,7 @@ impl NativeBackend {
             active_play_cancel: Arc::new(Mutex::new(None)),
             download_sem: Arc::new(tokio::sync::Semaphore::new(2)),
             active_dl_vids: Arc::new(Mutex::new(HashSet::new())),
+            active_dl_cancels: Arc::new(Mutex::new(HashMap::new())),
             tx,
             rx: Mutex::new(Some(rx)),
             repaint_ctx,
@@ -1289,11 +1299,17 @@ impl NativeBackend {
             }
         }
 
+        let id = format!("dl_{}", uuid::Uuid::new_v4().simple());
+        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+        self.active_dl_cancels
+            .lock()
+            .unwrap()
+            .insert(id.clone(), (track.video_id.clone(), cancel_tx));
+
         let b = Arc::clone(self);
         self.rt.spawn(async move {
             let settings = b.settings.read().unwrap().clone();
             let _ = b.db.upsert_track(&track);
-            let id = format!("dl_{}", uuid::Uuid::new_v4().simple());
             let mut item = DownloadItem {
                 id: id.clone(),
                 video_id: track.video_id.clone(),
@@ -1311,23 +1327,52 @@ impl NativeBackend {
                 error: None,
                 created_at: chrono::Utc::now().timestamp(),
             };
+            if *cancel_rx.borrow() {
+                b.active_dl_vids.lock().unwrap().remove(&track.video_id);
+                b.active_dl_cancels.lock().unwrap().remove(&id);
+                return;
+            }
             let _ = b.db.upsert_download(&item);
             b.emit(UiEvent::DownloadsLoaded(b.db.list_downloads().unwrap_or_default()));
             if !silent {
                 b.emit(UiEvent::Toast(format!("Queued download: \"{}\"", track.title)));
             }
 
-            // Throttle to max 2 parallel downloads so auto-downloading a 100-song playlist stays silky smooth!
-            let _permit = match b.download_sem.acquire().await {
-                Ok(p) => p,
-                Err(_) => {
+            // Throttle to max 2 parallel downloads, and abort IMMEDIATELY if cancelled while queued!
+            let _permit = tokio::select! {
+                res = b.download_sem.acquire() => match res {
+                    Ok(p) => p,
+                    Err(_) => {
+                        b.active_dl_vids.lock().unwrap().remove(&track.video_id);
+                        b.active_dl_cancels.lock().unwrap().remove(&id);
+                        return;
+                    }
+                },
+                _ = async {
+                    while !*cancel_rx.borrow() {
+                        if cancel_rx.changed().await.is_err() {
+                            std::future::pending::<()>().await;
+                        }
+                    }
+                } => {
+                    let _ = b.db.delete_download(&id);
                     b.active_dl_vids.lock().unwrap().remove(&track.video_id);
+                    b.active_dl_cancels.lock().unwrap().remove(&id);
+                    b.emit(UiEvent::DownloadsLoaded(b.db.list_downloads().unwrap_or_default()));
                     return;
                 }
             };
 
+            if *cancel_rx.borrow() {
+                let _ = b.db.delete_download(&id);
+                b.active_dl_vids.lock().unwrap().remove(&track.video_id);
+                b.active_dl_cancels.lock().unwrap().remove(&id);
+                b.emit(UiEvent::DownloadsLoaded(b.db.list_downloads().unwrap_or_default()));
+                return;
+            }
+
             item.status = "downloading".to_string();
-            item.progress = 18.0;
+            item.progress = 25.0;
             let _ = b.db.upsert_download(&item);
             b.emit(UiEvent::DownloadsLoaded(b.db.list_downloads().unwrap_or_default()));
 
@@ -1337,7 +1382,11 @@ impl NativeBackend {
                 PathBuf::from(&settings.downloads.directory)
             };
             let _ = std::fs::create_dir_all(&dir);
-            match b.ytdlp.download_to_cache(&track.video_id, &settings.audio.streaming_quality, &dir).await {
+            match b
+                .ytdlp
+                .download_to_cache_cancellable(&track.video_id, &settings.audio.streaming_quality, &dir, &mut cancel_rx)
+                .await
+            {
                 Ok(path) => {
                     item.status = "completed".to_string();
                     item.progress = 100.0;
@@ -1348,6 +1397,10 @@ impl NativeBackend {
                     if !silent {
                         b.emit(UiEvent::Toast(format!("Downloaded \"{}\"", track.title)));
                     }
+                }
+                Err(_) if *cancel_rx.borrow() => {
+                    let _ = b.db.delete_download(&id);
+                    b.emit(UiEvent::DownloadsLoaded(b.db.list_downloads().unwrap_or_default()));
                 }
                 Err(e) => {
                     item.status = "failed".to_string();
@@ -1360,7 +1413,56 @@ impl NativeBackend {
                 }
             }
             b.active_dl_vids.lock().unwrap().remove(&track.video_id);
+            b.active_dl_cancels.lock().unwrap().remove(&id);
         });
+    }
+
+    /// Cancels a single queued or active download immediately (kills its yt-dlp process tree cleanly).
+    pub fn cancel_download(self: &Arc<Self>, id: String) {
+        if let Some((vid, tx)) = self.active_dl_cancels.lock().unwrap().remove(&id) {
+            let _ = tx.send(true);
+            self.active_dl_vids.lock().unwrap().remove(&vid);
+        }
+        let _ = self.db.delete_download(&id);
+        self.emit(UiEvent::DownloadsLoaded(self.db.list_downloads().unwrap_or_default()));
+        self.emit(UiEvent::Toast("Download cancelled".to_string()));
+    }
+
+    /// Cancels ALL active and queued downloads immediately!
+    pub fn cancel_all_downloads(self: &Arc<Self>) {
+        let entries: Vec<(String, String, tokio::sync::watch::Sender<bool>)> = {
+            let mut map = self.active_dl_cancels.lock().unwrap();
+            map.drain().map(|(id, (vid, tx))| (id, vid, tx)).collect()
+        };
+        let mut count = 0usize;
+        {
+            let mut vids = self.active_dl_vids.lock().unwrap();
+            for (id, vid, tx) in entries {
+                let _ = tx.send(true);
+                vids.remove(&vid);
+                let _ = self.db.delete_download(&id);
+                count += 1;
+            }
+        }
+        // Also clear any queued/downloading rows in DB
+        if let Ok(all) = self.db.list_downloads() {
+            for dl in all {
+                if dl.status == "queued" || dl.status == "downloading" {
+                    let _ = self.db.delete_download(&dl.id);
+                    count = count.max(1);
+                }
+            }
+        }
+        self.emit(UiEvent::DownloadsLoaded(self.db.list_downloads().unwrap_or_default()));
+        if count > 0 {
+            self.emit(UiEvent::Toast(format!("Cancelled {count} download(s)")));
+        }
+    }
+
+    /// Removes a completed/failed history row from the Downloads list (keeps the audio file on disk).
+    pub fn remove_download_entry(self: &Arc<Self>, id: String) {
+        let _ = self.db.delete_download(&id);
+        self.emit(UiEvent::DownloadsLoaded(self.db.list_downloads().unwrap_or_default()));
     }
 
     /// Queues every un-downloaded song in `tracks` cleanly (deduplicated & semaphore-throttled).

@@ -454,7 +454,25 @@ impl YtDlpResolver {
         quality: &str,
         cache_dir: &Path,
     ) -> Result<PathBuf> {
+        let (_tx, mut rx) = watch::channel(false);
+        self.download_to_cache_cancellable(video_id, quality, cache_dir, &mut rx)
+            .await
+    }
+
+    pub async fn download_to_cache_cancellable(
+        &self,
+        video_id: &str,
+        quality: &str,
+        cache_dir: &Path,
+        cancel_rx: &mut watch::Receiver<bool>,
+    ) -> Result<PathBuf> {
+        if *cancel_rx.borrow() {
+            return Err(anyhow!("Cancelled"));
+        }
         let ytdlp = self.binaries.ensure_ytdlp().await?;
+        if *cancel_rx.borrow() {
+            return Err(anyhow!("Cancelled"));
+        }
         let ffmpeg = self.binaries.resolve_ffmpeg();
         let selector = Self::format_selector(quality, self.auth.is_logged_in());
         let url = format!("https://music.youtube.com/watch?v={video_id}");
@@ -487,11 +505,27 @@ impl YtDlpResolver {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let output = cmd.output().await.context("Failed to spawn yt-dlp cache fallback")?;
+        let child = cmd.spawn().context("Failed to spawn yt-dlp download")?;
+        let output = match run_child_cancellable(child, cancel_rx).await {
+            Ok(out) => out,
+            Err(e) => {
+                // Clean up any partial files left behind when a user cancels mid-download
+                if let Ok(entries) = std::fs::read_dir(cache_dir) {
+                    let prefix = format!("{video_id}.");
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if name.starts_with(&prefix) && (name.ends_with(".part") || name.ends_with(".ytdl") || name.ends_with(".temp")) {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+                return Err(e);
+            }
+        };
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr);
             return Err(anyhow!(
-                "yt-dlp fallback failed: {}",
+                "yt-dlp download failed: {}",
                 err.lines().last().unwrap_or(err.trim())
             ));
         }
@@ -505,7 +539,7 @@ impl YtDlpResolver {
                 }
             }
         }
-        Err(anyhow!("yt-dlp fallback finished but output file was not found"))
+        Err(anyhow!("yt-dlp download finished but output file was not found"))
     }
 }
 
