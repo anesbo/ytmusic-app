@@ -1,5 +1,7 @@
 target/
 dist-exe/
+dist-installer/
+installer/*.bmp
 vendor-bin/
 .DS_Store
 Thumbs.db
