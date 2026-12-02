@@ -2,7 +2,7 @@ use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Ui, Ve
 
 use crate::data::{
     decode_preset_code, encode_preset_code, ShareablePresetPayload, AUTOEQ_PROFILES, EQ_LABELS,
-    EQ_PRESETS, LOADER_STYLES, THEME_PRESETS,
+    EQ_PRESETS, LOADER_STYLES, PROGRESS_BAR_STYLES, PROGRESS_THUMB_SHAPES, THEME_PRESETS,
 };
 use crate::icons::Icon;
 use crate::logger;
@@ -12,7 +12,10 @@ use crate::models::{
 };
 use crate::theme::{color_to_hex, paint_app_loader, parse_hex};
 use crate::views::{ViewAction, ViewCtx};
-use crate::widgets::{collapsible_section, pill_button, sleek_slider, styled_search_input, toggle_switch};
+use crate::widgets::{
+    collapsible_section, paint_custom_seekbar, paint_progress_thumb, pill_button, sleek_slider,
+    styled_search_input, toggle_switch,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub fn show_settings_view(
@@ -174,7 +177,181 @@ pub fn show_settings_view(
             });
             ui.add_space(8.0);
 
-            // 3. Motion, Loading Animation & Eco Mode (Clean aligned 3x2 / 2x3 equal-size grid!)
+            // 3. Song Progress Bar & Playhead Point Style (with Interactive Live Preview!)
+            let pb_sum = format!("{} • {}", settings.glass.progress_bar_style, settings.glass.progress_thumb_shape);
+            collapsible_section(ui, "set_progbar", Icon::Sliders, "Song Progress Bar & Playhead Style", &pb_sum, vctx.pal, |ui| {
+                // Synthetic smooth sample waveform for the Settings preview when "waveform" is picked
+                let sample_peaks: Vec<f32> = (0..64)
+                    .map(|i| {
+                        let x = i as f32 * 0.27;
+                        (0.32 + 0.35 * (x.sin().abs()) + 0.25 * ((x * 2.1 + 0.8).cos().abs())).clamp(0.14, 0.98)
+                    })
+                    .collect();
+
+                // Interactive Live Preview Card (scrubbable!)
+                let prev_id = egui::Id::new("set_prog_preview_val");
+                let mut prev_val: f32 = ui.ctx().data_mut(|d| *d.get_temp_mut_or(prev_id, 0.56_f32));
+                egui::Frame::NONE
+                    .fill(vctx.pal.card)
+                    .stroke(Stroke::new(1.0_f32, vctx.pal.border_strong))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(16, 12))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("LIVE PREVIEW").size(10.5).strong().color(vctx.pal.accent));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new("Drag to test scrub feel").size(11.0).color(vctx.pal.text_muted));
+                                });
+                            });
+                            ui.add_space(8.0);
+                            let (pr, presp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
+                            let hov = ui.ctx().animate_bool_with_time(presp.id.with("pvh"), presp.hovered() || presp.dragged(), 0.22);
+                            let hratio = if presp.hovered() || presp.dragged() {
+                                presp.hover_pos().map(|hp| ((hp.x - pr.left()) / pr.width().max(1.0)).clamp(0.0, 1.0))
+                            } else {
+                                None
+                            };
+                            if presp.clicked() || presp.dragged() {
+                                if let Some(hr) = hratio {
+                                    prev_val = hr;
+                                }
+                            }
+                            if presp.hovered() || presp.dragged() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            paint_custom_seekbar(
+                                ui,
+                                pr,
+                                prev_val,
+                                (prev_val + 0.22).min(1.0),
+                                hratio,
+                                hov,
+                                true,
+                                false,
+                                &settings.glass.progress_bar_style,
+                                &settings.glass.progress_thumb_shape,
+                                settings.glass.progress_thumb_always,
+                                Some(&sample_peaks),
+                                210_000,
+                                (None, None),
+                                &[],
+                                &[],
+                                vctx.pal,
+                            );
+                        });
+                    });
+                ui.ctx().data_mut(|d| d.insert_temp(prev_id, prev_val));
+
+                ui.add_space(12.0);
+                ui.label(RichText::new("Progress Bar Track Style").size(13.0).strong());
+                ui.add_space(6.0);
+                let avail_w = ui.available_width().max(240.0);
+                let gap = 10.0;
+                let cols = if avail_w >= 620.0 { 3 } else if avail_w >= 390.0 { 2 } else { 1 };
+                let card_w = ((avail_w - gap * (cols - 1) as f32) / cols as f32).floor().max(150.0);
+                let mini_peaks: Vec<f32> = (0..22)
+                    .map(|i| (0.25 + 0.55 * ((i as f32 * 0.6).sin().abs())).clamp(0.18, 0.95))
+                    .collect();
+
+                for row in PROGRESS_BAR_STYLES.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (id, label, desc) in row {
+                            let active = settings.glass.progress_bar_style == *id;
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, 72.0), Sense::click());
+                            let fill = if active { vctx.pal.accent_soft } else if resp.hovered() { vctx.pal.card_hover } else { vctx.pal.card };
+                            let stroke = Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, if active { vctx.pal.accent } else { vctx.pal.border });
+                            ui.painter().rect(r, CornerRadius::same(11), fill, stroke, egui::StrokeKind::Inside);
+
+                            let preview_rect = egui::Rect::from_min_max(
+                                egui::Pos2::new(r.left() + 12.0, r.top() + 10.0),
+                                egui::Pos2::new(r.right() - 12.0, r.top() + 28.0),
+                            );
+                            paint_custom_seekbar(
+                                ui,
+                                preview_rect,
+                                0.62,
+                                0.85,
+                                None,
+                                if active { 0.4 } else { 0.0 },
+                                true,
+                                false,
+                                id,
+                                &settings.glass.progress_thumb_shape,
+                                true,
+                                Some(&mini_peaks),
+                                0,
+                                (None, None),
+                                &[],
+                                &[],
+                                vctx.pal,
+                            );
+
+                            let tclip = ui.painter().with_clip_rect(r.shrink(8.0).intersect(ui.clip_rect()));
+                            tclip.text(egui::Pos2::new(r.left() + 12.0, r.top() + 44.0), egui::Align2::LEFT_CENTER, *label, egui::FontId::proportional(12.5), vctx.pal.text);
+                            tclip.text(egui::Pos2::new(r.left() + 12.0, r.top() + 59.0), egui::Align2::LEFT_CENTER, *desc, egui::FontId::proportional(10.5), vctx.pal.text_muted);
+
+                            if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+                            if resp.clicked() {
+                                settings.glass.progress_bar_style = (*id).to_string();
+                                settings.audio.waveform_seekbar = *id == "waveform";
+                                vctx.actions.push(ViewAction::SettingsChanged);
+                            }
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+
+                ui.add_space(8.0);
+                ui.label(RichText::new("Playhead Point / Thumb Shape").size(13.0).strong());
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    for (id, label) in PROGRESS_THUMB_SHAPES {
+                        let active = settings.glass.progress_thumb_shape == *id;
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(136.0, 38.0), Sense::click());
+                        let fill = if active { vctx.pal.accent_soft } else if resp.hovered() { vctx.pal.card_hover } else { vctx.pal.card };
+                        let stroke = Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, if active { vctx.pal.accent } else { vctx.pal.border });
+                        ui.painter().rect(r, CornerRadius::same(10), fill, stroke, egui::StrokeKind::Inside);
+
+                        let icon_pos = egui::Pos2::new(r.left() + 20.0, r.center().y);
+                        if *id == "none" {
+                            ui.painter().line_segment(
+                                [egui::Pos2::new(icon_pos.x - 8.0, icon_pos.y), egui::Pos2::new(icon_pos.x + 8.0, icon_pos.y)],
+                                Stroke::new(2.5_f32, vctx.pal.accent),
+                            );
+                        } else {
+                            paint_progress_thumb(ui.painter(), icon_pos, id, 0.95, vctx.pal);
+                        }
+                        ui.painter().text(
+                            egui::Pos2::new(r.left() + 36.0, r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            *label,
+                            egui::FontId::proportional(12.0),
+                            if active { vctx.pal.text } else { vctx.pal.text_muted },
+                        );
+                        if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+                        if resp.clicked() {
+                            settings.glass.progress_thumb_shape = (*id).to_string();
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label("Always show playhead point shape (even when not hovering)");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if toggle_switch(ui, &mut settings.glass.progress_thumb_always, vctx.pal) {
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.0);
+
+            // 4. Motion, Loading Animation & Eco Mode (Clean aligned 3x2 / 2x3 equal-size grid!)
             let loader_sum = format!("{}{}", settings.glass.loader_style, if settings.glass.eco_mode { " • Eco" } else { "" });
             collapsible_section(ui, "set_motion", Icon::Sparkles, "Loading Animation & Motion", &loader_sum, vctx.pal, |ui| {
                 ui.label(RichText::new("Loading Indicator Style (live preview)").size(13.0).strong());
@@ -395,7 +572,6 @@ pub fn show_settings_view(
                     ("Auto-resume when headphones reconnect", &mut settings.audio.auto_resume_on_device_reconnect),
                     ("SponsorBlock auto-skip intros/outros", &mut settings.audio.sponsorblock_enabled),
                     ("Gapless pre-buffering (pre-warms next 2 songs)", &mut settings.audio.gapless),
-                    ("Interactive Waveform Seekbar", &mut settings.audio.waveform_seekbar),
                 ] {
                     ui.horizontal(|ui| {
                         ui.label(lbl);
@@ -406,6 +582,17 @@ pub fn show_settings_view(
                         });
                     });
                 }
+                ui.horizontal(|ui| {
+                    ui.label("Interactive Waveform Seekbar");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut is_wave = settings.glass.progress_bar_style == "waveform";
+                        if toggle_switch(ui, &mut is_wave, vctx.pal) {
+                            settings.audio.waveform_seekbar = is_wave;
+                            settings.glass.progress_bar_style = if is_wave { "waveform".to_string() } else { "line".to_string() };
+                            vctx.actions.push(ViewAction::SettingsChanged);
+                        }
+                    });
+                });
                 ui.horizontal(|ui| {
                     ui.label(format!("Crossfade: {:.1}s", settings.audio.crossfade_secs));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

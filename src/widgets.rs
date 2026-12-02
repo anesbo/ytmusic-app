@@ -732,3 +732,362 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
         out
     }
 }
+
+/// Paints a crisp pure-vector playhead point/thumb shape (`circle`, `pill`, `diamond`, `heart`, `star`, `note`, `none`).
+pub fn paint_progress_thumb(
+    painter: &egui::Painter,
+    center: Pos2,
+    shape: &str,
+    scale: f32,
+    pal: Palette,
+) {
+    let s = scale.clamp(0.6, 1.5);
+    let outline_dark = Color32::from_rgba_unmultiplied(10, 12, 18, 210);
+    match shape {
+        "none" => {}
+        "pill" => {
+            let w = 4.2 * s;
+            let h = 13.5 * s;
+            let r = Rect::from_center_size(center, Vec2::new(w, h));
+            painter.rect_filled(r.expand(1.2), CornerRadius::same(4), with_alpha(pal.accent, 110));
+            painter.rect(
+                r,
+                CornerRadius::same(3),
+                Color32::WHITE,
+                Stroke::new(1.0_f32, pal.accent),
+                egui::StrokeKind::Outside,
+            );
+        }
+        "diamond" => {
+            let r = 6.2 * s;
+            let pts = vec![
+                Pos2::new(center.x, center.y - r),
+                Pos2::new(center.x + r, center.y),
+                Pos2::new(center.x, center.y + r),
+                Pos2::new(center.x - r, center.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                pts,
+                Color32::WHITE,
+                Stroke::new(1.6_f32, pal.accent),
+            ));
+        }
+        "heart" => {
+            let sc = 0.44 * s;
+            let mut pts = Vec::with_capacity(28);
+            for i in 0..28 {
+                let t = (i as f32 / 28.0) * std::f32::consts::TAU;
+                let x = 16.0 * t.sin().powi(3);
+                let y = -(13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos());
+                pts.push(Pos2::new(center.x + x * sc, center.y + y * sc - 0.5 * s));
+            }
+            // Fan-triangulate from the interior center so the top cleft renders razor-sharp!
+            let hub = Pos2::new(center.x, center.y + 1.0 * s);
+            for i in 0..pts.len() {
+                let a = pts[i];
+                let b = pts[(i + 1) % pts.len()];
+                painter.add(egui::Shape::convex_polygon(vec![hub, a, b], pal.accent, Stroke::NONE));
+            }
+            let mut closed = pts;
+            if let Some(&first) = closed.first() {
+                closed.push(first);
+            }
+            painter.add(egui::Shape::line(closed, Stroke::new(1.35_f32, Color32::WHITE)));
+        }
+        "star" => {
+            let r_out = 7.4 * s;
+            let r_in = 2.7 * s;
+            let mut pts = Vec::with_capacity(8);
+            for i in 0..8 {
+                let ang = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::FRAC_PI_4;
+                let rad = if i % 2 == 0 { r_out } else { r_in };
+                pts.push(Pos2::new(center.x + ang.cos() * rad, center.y + ang.sin() * rad));
+            }
+            // Draw filled star as 4 crisp triangles from center so concave geometry renders perfectly!
+            for i in 0..8 {
+                let a = pts[i];
+                let b = pts[(i + 1) % 8];
+                painter.add(egui::Shape::convex_polygon(
+                    vec![center, a, b],
+                    Color32::WHITE,
+                    Stroke::NONE,
+                ));
+            }
+            let mut closed = pts;
+            if let Some(&first) = closed.first() {
+                closed.push(first);
+            }
+            painter.add(egui::Shape::line(closed, Stroke::new(1.2_f32, pal.accent)));
+        }
+        "note" => {
+            let head = Pos2::new(center.x - 2.2 * s, center.y + 3.2 * s);
+            let stem_top = Pos2::new(head.x + 2.6 * s, center.y - 6.0 * s);
+            let flag_end = Pos2::new(stem_top.x + 4.4 * s, stem_top.y + 3.2 * s);
+            painter.circle_filled(head, 3.6 * s, outline_dark);
+            painter.line_segment([Pos2::new(head.x + 2.6 * s, head.y), stem_top], Stroke::new(3.0_f32 * s, outline_dark));
+            painter.line_segment([stem_top, flag_end], Stroke::new(3.0_f32 * s, outline_dark));
+            painter.circle_filled(head, 2.8 * s, pal.accent);
+            painter.circle_stroke(head, 2.8 * s, Stroke::new(1.1_f32, Color32::WHITE));
+            painter.line_segment([Pos2::new(head.x + 2.4 * s, head.y), stem_top], Stroke::new(1.7_f32 * s, Color32::WHITE));
+            painter.line_segment([stem_top, flag_end], Stroke::new(1.8_f32 * s, Color32::WHITE));
+        }
+        _ => {
+            // Classic Dot
+            let r = 5.2 * s;
+            painter.circle_filled(center, r + 1.8, with_alpha(pal.accent, 95));
+            painter.circle_filled(center, r, Color32::WHITE);
+        }
+    }
+}
+
+/// Paints a customizable song progress bar (`line` | `wavy` | `waveform` | `dots` | `capsule` | `segmented`)
+/// with SponsorBlock / A-B loop / Bookmark markers and custom vector playhead thumb shapes!
+#[allow(clippy::too_many_arguments)]
+pub fn paint_custom_seekbar(
+    ui: &mut Ui,
+    rect: Rect,
+    progress: f32,
+    buffered_ratio: f32,
+    hover_ratio: Option<f32>,
+    hov_anim: f32,
+    is_playing: bool,
+    eco_mode: bool,
+    style: &str,
+    thumb_shape: &str,
+    thumb_always: bool,
+    waveform_peaks: Option<&[f32]>,
+    dur_ms: u64,
+    ab_loop: (Option<u64>, Option<u64>),
+    bookmarks: &[crate::models::TrackBookmark],
+    sponsor_segs: &[crate::models::SponsorSegment],
+    pal: Palette,
+) {
+    let progress = progress.clamp(0.0, 1.0);
+    let buffered = buffered_ratio.clamp(0.0, 1.0);
+    let p = ui.painter();
+    let cy = rect.center().y;
+    let play_x = rect.left() + rect.width() * progress;
+    let effective_style = if style == "waveform" && waveform_peaks.map(|w| w.len() >= 16).unwrap_or(false) {
+        "waveform"
+    } else if style == "waveform" {
+        "line"
+    } else {
+        style
+    };
+
+    // Optional marker backdrop for SponsorBlock & A-B Loop
+    let draw_overlays_bar = |p: &egui::Painter, bar_r: Rect, alpha_mul: f32| {
+        if dur_ms > 0 {
+            for seg in sponsor_segs {
+                let sx = bar_r.left() + bar_r.width() * ((seg.start_secs * 1000.0) as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                let ex = bar_r.left() + bar_r.width() * ((seg.end_secs * 1000.0) as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                p.rect_filled(
+                    Rect::from_min_max(Pos2::new(sx, bar_r.top()), Pos2::new(ex.max(sx + 3.0), bar_r.bottom())),
+                    CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(34, 197, 94, (175.0 * alpha_mul) as u8),
+                );
+            }
+            if let Some(a) = ab_loop.0 {
+                let a_x = bar_r.left() + bar_r.width() * (a as f32 / dur_ms as f32).clamp(0.0, 1.0);
+                let b_x = ab_loop.1.map(|b| bar_r.left() + bar_r.width() * (b as f32 / dur_ms as f32).clamp(0.0, 1.0)).unwrap_or(a_x + 4.0);
+                p.rect_filled(
+                    Rect::from_min_max(Pos2::new(a_x, bar_r.top() - 1.0), Pos2::new(b_x.max(a_x + 3.0), bar_r.bottom() + 1.0)),
+                    CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(56, 189, 248, (195.0 * alpha_mul) as u8),
+                );
+            }
+        }
+    };
+
+    match effective_style {
+        "waveform" => {
+            if let Some(peaks) = waveform_peaks {
+                draw_overlays_bar(p, rect, 0.34);
+                let n = peaks.len();
+                let step = rect.width() / n as f32;
+                let bw = (step - 1.5).clamp(1.6, 5.0);
+                let max_h = (rect.height() - 2.0).max(8.0);
+                for (i, &pk) in peaks.iter().enumerate() {
+                    let r = (i as f32 + 0.5) / n as f32;
+                    let h = (pk.clamp(0.08, 1.0) * max_h).max(2.5);
+                    let x = rect.left() + i as f32 * step + (step - bw) * 0.5;
+                    let br = Rect::from_min_size(Pos2::new(x, cy - h * 0.5), Vec2::new(bw, h));
+                    let in_hover_preview = hover_ratio
+                        .map(|hr| (r > progress && r <= hr) || (r < progress && r >= hr))
+                        .unwrap_or(false);
+                    let col = if in_hover_preview {
+                        blend_color(pal.accent, Color32::WHITE, 0.35)
+                    } else if r <= progress {
+                        pal.accent
+                    } else if buffered > 0.0 && r <= buffered {
+                        with_alpha(pal.text_muted, 118)
+                    } else {
+                        with_alpha(pal.text_muted, 58)
+                    };
+                    p.rect_filled(br, CornerRadius::same(1), col);
+                }
+                p.line_segment(
+                    [Pos2::new(play_x, rect.top()), Pos2::new(play_x, rect.bottom())],
+                    Stroke::new(1.6_f32 + hov_anim * 0.6, with_alpha(Color32::WHITE, 210)),
+                );
+            }
+        }
+        "wavy" => {
+            let track_h = 3.2 + hov_anim * 1.0;
+            // Straight unplayed remainder right of playhead
+            if play_x < rect.right() - 1.0 {
+                let unp = Rect::from_min_max(
+                    Pos2::new(play_x, cy - track_h * 0.5),
+                    Pos2::new(rect.right(), cy + track_h * 0.5),
+                );
+                p.rect_filled(unp, CornerRadius::same(2), pal.border_strong);
+                let buf_x = rect.left() + rect.width() * buffered;
+                if buf_x > play_x + 1.0 {
+                    p.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(play_x, cy - track_h * 0.5),
+                            Pos2::new(buf_x.min(rect.right()), cy + track_h * 0.5),
+                        ),
+                        CornerRadius::same(2),
+                        with_alpha(Color32::WHITE, 52),
+                    );
+                }
+            }
+            let overlay_r = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), track_h + 2.0));
+            draw_overlays_bar(p, overlay_r, 0.7);
+
+            // Animated Material You sine-wave squiggle on played portion!
+            let played_w = (play_x - rect.left()).max(0.0);
+            if played_w > 1.5 {
+                let amp_target = if is_playing && !eco_mode { 3.5 + hov_anim * 0.8 } else { 0.0 };
+                let wave_amp = ui.ctx().animate_value_with_time(
+                    ui.id().with(("wavy_amp", rect.left().to_bits())),
+                    amp_target,
+                    0.35,
+                );
+                let time = ui.input(|i| i.time) as f32;
+                let phase = if is_playing && !eco_mode { -time * 5.2 } else { 0.0 };
+                let freq = 0.28_f32; // ~22px wavelength
+                let step = 2.4_f32;
+                let count = ((played_w / step).ceil() as usize).max(2);
+                let mut pts = Vec::with_capacity(count + 1);
+                for i in 0..=count {
+                    let dx = (i as f32 * step).min(played_w);
+                    let x = rect.left() + dx;
+                    // Smooth taper near endpoints so wave joins edge & thumb cleanly
+                    let edge_taper = (dx / 10.0).min(1.0) * ((played_w - dx) / 10.0).min(1.0);
+                    let y = cy + (dx * freq + phase).sin() * wave_amp * edge_taper;
+                    pts.push(Pos2::new(x, y));
+                }
+                p.add(egui::Shape::line(pts, Stroke::new(3.0_f32 + hov_anim * 0.9, pal.accent)));
+                if is_playing && !eco_mode && ui.is_rect_visible(rect) {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                }
+            }
+        }
+        "dots" => {
+            let step = 10.5_f32;
+            let count = ((rect.width() / step).floor() as usize).max(6);
+            let actual_step = rect.width() / count as f32;
+            let overlay_r = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 5.0));
+            draw_overlays_bar(p, overlay_r, 0.55);
+            for i in 0..count {
+                let r = (i as f32 + 0.5) / count as f32;
+                let cx = rect.left() + (i as f32 + 0.5) * actual_step;
+                let near_hover = hover_ratio
+                    .map(|hr| (1.0 - ((r - hr).abs() * 14.0).min(1.0)).max(0.0))
+                    .unwrap_or(0.0);
+                let in_preview = hover_ratio
+                    .map(|hr| (r > progress && r <= hr) || (r < progress && r >= hr))
+                    .unwrap_or(false);
+                let rad = (if r <= progress { 2.7 } else { 2.0 }) + hov_anim * 0.5 + near_hover * 1.3;
+                let col = if in_preview {
+                    blend_color(pal.accent, Color32::WHITE, 0.35)
+                } else if r <= progress {
+                    pal.accent
+                } else if buffered > 0.0 && r <= buffered {
+                    with_alpha(pal.text_muted, 130)
+                } else {
+                    with_alpha(pal.text_muted, 65)
+                };
+                p.circle_filled(Pos2::new(cx, cy), rad, col);
+            }
+        }
+        "capsule" => {
+            let track_h = 7.5 + hov_anim * 2.0;
+            let bar_r = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), track_h));
+            let rad = (track_h * 0.5).ceil() as u8;
+            p.rect_filled(bar_r, CornerRadius::same(rad), pal.border_strong);
+            if buffered > 0.0 {
+                let bw = bar_r.width() * buffered;
+                p.rect_filled(Rect::from_min_size(bar_r.min, Vec2::new(bw, track_h)), CornerRadius::same(rad), with_alpha(Color32::WHITE, 46));
+            }
+            draw_overlays_bar(p, bar_r, 0.85);
+            let fw = bar_r.width() * progress;
+            if fw > 1.0 {
+                p.rect_filled(Rect::from_min_size(bar_r.min, Vec2::new(fw, track_h)), CornerRadius::same(rad), pal.accent);
+            }
+            p.rect_stroke(bar_r, CornerRadius::same(rad), Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 26)), egui::StrokeKind::Inside);
+        }
+        "segmented" => {
+            let block_step = 13.0_f32;
+            let count = ((rect.width() / block_step).floor() as usize).max(8);
+            let step = rect.width() / count as f32;
+            let bw = (step - 3.0).max(3.0);
+            let bh = 5.0 + hov_anim * 1.8;
+            let overlay_r = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), bh));
+            draw_overlays_bar(p, overlay_r, 0.45);
+            for i in 0..count {
+                let r = (i as f32 + 0.5) / count as f32;
+                let x = rect.left() + i as f32 * step + (step - bw) * 0.5;
+                let br = Rect::from_min_size(Pos2::new(x, cy - bh * 0.5), Vec2::new(bw, bh));
+                let in_preview = hover_ratio
+                    .map(|hr| (r > progress && r <= hr) || (r < progress && r >= hr))
+                    .unwrap_or(false);
+                let col = if in_preview {
+                    blend_color(pal.accent, Color32::WHITE, 0.35)
+                } else if r <= progress {
+                    pal.accent
+                } else if buffered > 0.0 && r <= buffered {
+                    with_alpha(pal.text_muted, 118)
+                } else {
+                    pal.border_strong
+                };
+                p.rect_filled(br, CornerRadius::same(2), col);
+            }
+        }
+        _ => {
+            // Classic Sleek Line
+            let track_h = 3.5 + hov_anim * 2.2;
+            let bar_r = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), track_h));
+            p.rect_filled(bar_r, CornerRadius::same(3), pal.border_strong);
+            if buffered > 0.0 {
+                let bw = bar_r.width() * buffered;
+                p.rect_filled(Rect::from_min_size(bar_r.min, Vec2::new(bw, track_h)), CornerRadius::same(3), with_alpha(Color32::WHITE, 52));
+            }
+            draw_overlays_bar(p, bar_r, 1.0);
+            let fw = bar_r.width() * progress;
+            p.rect_filled(Rect::from_min_size(bar_r.min, Vec2::new(fw, track_h)), CornerRadius::same(3), pal.accent);
+        }
+    }
+
+    // Bookmark dots
+    if dur_ms > 0 {
+        for bm in bookmarks {
+            let bx = rect.left() + rect.width() * (bm.time_ms as f32 / dur_ms as f32).clamp(0.0, 1.0);
+            let by = if effective_style == "waveform" { rect.top() + 3.0 } else { cy };
+            p.circle_filled(Pos2::new(bx, by), 3.1, Color32::from_rgb(250, 204, 21));
+        }
+    }
+
+    // Playhead Point / Thumb Shape
+    let show_thumb = thumb_shape != "none" && (thumb_always || hov_anim > 0.04);
+    if show_thumb {
+        let thumb_scale = if thumb_always {
+            0.92 + hov_anim * 0.24
+        } else {
+            0.65 + hov_anim * 0.5
+        };
+        paint_progress_thumb(p, Pos2::new(play_x, cy), thumb_shape, thumb_scale, pal);
+    }
+}

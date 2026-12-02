@@ -47,6 +47,25 @@ pub const LOADER_STYLES: &[(&str, &str, &str)] = &[
     ("minimal", "Studio Arc", "Clean minimalist arc"),
 ];
 
+pub const PROGRESS_BAR_STYLES: &[(&str, &str, &str)] = &[
+    ("wavy", "Wavy Squiggle", "Animated Material You wave"),
+    ("waveform", "Audio Waveform", "SoundCloud-style amplitude bars"),
+    ("line", "Sleek Line", "Classic clean minimal bar"),
+    ("capsule", "Chunky Pill", "Bold rounded capsule bar"),
+    ("dots", "Dotted Track", "Luminous dot trail with swell"),
+    ("segmented", "Studio Blocks", "Precision segmented meter"),
+];
+
+pub const PROGRESS_THUMB_SHAPES: &[(&str, &str)] = &[
+    ("circle", "Classic Dot"),
+    ("pill", "Vertical Pill"),
+    ("diamond", "Diamond"),
+    ("heart", "Heart"),
+    ("star", "Sparkle Star"),
+    ("note", "Music Note"),
+    ("none", "Minimal (None)"),
+];
+
 pub const EQ_LABELS: [&str; 10] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 
 pub const EQ_PRESETS: &[(&str, [f32; 10])] = &[

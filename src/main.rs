@@ -1072,6 +1072,10 @@ impl eframe::App for LiquidYtmApp {
                 &self.repeat_mode,
                 &self.settings.glass.mini_player_skin,
                 self.settings.glass.mini_window_opacity,
+                &self.settings.glass.progress_bar_style,
+                &self.settings.glass.progress_thumb_shape,
+                self.settings.glass.progress_thumb_always,
+                self.settings.glass.eco_mode,
                 pal,
             );
             if mo.toggle_play { self.backend.audio.toggle_play_pause(); }

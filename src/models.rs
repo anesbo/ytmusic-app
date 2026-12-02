@@ -293,6 +293,12 @@ pub struct GlassSettings {
     pub titlebar_search_mode: String, // "full" | "compact"
     #[serde(default = "default_snake_str")]
     pub loader_style: String,     // "snake" | "bars" | "orbit" | "pulse" | "dots" | "minimal"
+    #[serde(default = "default_wavy_str")]
+    pub progress_bar_style: String, // "line" | "wavy" | "waveform" | "dots" | "capsule" | "segmented"
+    #[serde(default = "default_pill_str")]
+    pub progress_thumb_shape: String, // "circle" | "pill" | "diamond" | "heart" | "star" | "note" | "none"
+    #[serde(default = "default_true")]
+    pub progress_thumb_always: bool,
     #[serde(default = "default_true")]
     pub auto_scroll_carousels: bool,
     #[serde(default)]
@@ -312,6 +318,8 @@ fn default_bar_str() -> String { "bar".to_string() }
 fn default_mini_opacity() -> f32 { 0.94 }
 fn default_full_str() -> String { "full".to_string() }
 fn default_snake_str() -> String { "snake".to_string() }
+fn default_wavy_str() -> String { "waveform".to_string() }
+fn default_pill_str() -> String { "circle".to_string() }
 
 fn default_true() -> bool {
     true
@@ -369,6 +377,9 @@ impl Default for GlassSettings {
             hidden_home_sections: Vec::new(),
             titlebar_search_mode: default_full_str(),
             loader_style: default_snake_str(),
+            progress_bar_style: default_wavy_str(),
+            progress_thumb_shape: default_pill_str(),
+            progress_thumb_always: true,
             auto_scroll_carousels: true,
             eco_mode: false,
         }
