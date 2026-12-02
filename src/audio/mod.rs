@@ -35,7 +35,7 @@ use crate::models::{
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[cfg(target_os = "windows")]
-const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x00008000;
+const HIGH_PRIORITY_CLASS: u32 = 0x00000080;
 
 /// Lock-free, zero-allocation atomic ambient parameters read directly inside the real-time CPAL hardware callback.
 pub struct AtomicAmbience {
@@ -763,10 +763,17 @@ fn run_playback_loop(
         format_id: req.format_id.clone(),
     });
 
-    // Lock-free 4.0s stereo-frame ring buffer (absorbs heavy system CPU spikes seamlessly, flushed in <1ms on seek/stop!)
-    let rb_capacity = (out_rate as usize) * 4;
+    // Lock-free 8.0s stereo-frame ring buffer (absorbs heavy system CPU/network spikes seamlessly, flushed in <1ms on seek/stop!)
+    let rb_capacity = (out_rate as usize) * 8;
     let rb = HeapRb::<(f32, f32)>::new(rb_capacity);
     let (mut producer, mut consumer) = rb.split();
+
+    let eof_reached = Arc::new(AtomicBool::new(false));
+    let eof_cb = eof_reached.clone();
+    let loading_cb = is_loading.clone();
+    let mut rebuffering = false;
+    let mut rebuffer_fade = 1.0_f32;
+    let rebuffer_resume_frames = ((out_rate as usize) * 6) / 5; // Buffer 1.2s of solid audio before resuming!
 
     let paused_cb = paused.clone();
     let cancel_cb = cancel.clone();
@@ -843,6 +850,11 @@ fn run_playback_loop(
                     &paused_cb,
                     &cancel_cb,
                     &flush_cb,
+                    &eof_cb,
+                    &loading_cb,
+                    &mut rebuffering,
+                    &mut rebuffer_fade,
+                    rebuffer_resume_frames,
                     &vol_cb,
                     &muted_cb,
                     &speed_cb,
@@ -879,6 +891,11 @@ fn run_playback_loop(
                     &paused_cb,
                     &cancel_cb,
                     &flush_cb,
+                    &eof_cb,
+                    &loading_cb,
+                    &mut rebuffering,
+                    &mut rebuffer_fade,
+                    rebuffer_resume_frames,
                     &vol_cb,
                     &muted_cb,
                     &speed_cb,
@@ -911,6 +928,11 @@ fn run_playback_loop(
                     &paused_cb,
                     &cancel_cb,
                     &flush_cb,
+                    &eof_cb,
+                    &loading_cb,
+                    &mut rebuffering,
+                    &mut rebuffer_fade,
+                    rebuffer_resume_frames,
                     &vol_cb,
                     &muted_cb,
                     &speed_cb,
@@ -985,6 +1007,10 @@ fn run_playback_loop(
             &is_loading,
         )?
     };
+
+    // Mark EOF so the callback drains the final buffered tail cleanly without triggering rebuffering
+    eof_reached.store(true, Ordering::Release);
+    is_loading.store(false, Ordering::Relaxed);
 
     // Drain remaining ring buffer cleanly at natural end of track
     while !cancel.load(Ordering::Acquire) && producer.occupied_len() > 0 {
@@ -1171,7 +1197,11 @@ fn decode_via_ffmpeg(
     let mut stream_started = false;
     let mut heard_audio = is_live || req.initial_seek_ms > 0;
     let mut trailing_silent_frames: u64 = 0;
-    let prebuffer_frames = (out_rate as usize) / 3; // ~333ms pre-buffer eliminates startup & heavy-load glitches
+    let prebuffer_frames = if is_live {
+        ((out_rate as usize) * 6) / 5 // 1.2s pre-buffer for live radio streams
+    } else {
+        (out_rate as usize) / 2 // 500ms solid pre-buffer for cached/local tracks
+    };
 
     let mut byte_buf = vec![0u8; 32768]; // 4096 stereo f32 frames per read (fewer syscalls under heavy load)
     let mut leftover = Vec::<u8>::with_capacity(8);
@@ -1196,7 +1226,7 @@ fn decode_via_ffmpeg(
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS);
+            cmd.creation_flags(CREATE_NO_WINDOW | HIGH_PRIORITY_CLASS);
         }
 
         cmd.args(["-hide_banner", "-loglevel", "error"]);
@@ -1471,7 +1501,12 @@ fn decode_via_symphonia(
         .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
         .context("Failed to initialize pure-Rust Symphonia audio decoder")?;
 
-    let prebuffer_frames = (out_rate as usize) / 8;
+    // Healthy initial pre-buffer (650ms for network streams, 300ms for local files) prevents startup stutters
+    let prebuffer_frames = if req.progress.is_some() {
+        ((out_rate as usize) * 13) / 20
+    } else {
+        ((out_rate as usize) * 3) / 10
+    };
     let mut stream_started = false;
     let mut resampler = SincResampler::new(source_rate, out_rate);
     let mut raw_samples: Vec<f32> = Vec::with_capacity(8192);
@@ -1767,6 +1802,11 @@ fn fill_output_f32(
     paused: &AtomicBool,
     cancel: &AtomicBool,
     flush_ring: &AtomicBool,
+    eof_reached: &AtomicBool,
+    is_loading: &AtomicBool,
+    rebuffering: &mut bool,
+    rebuffer_fade: &mut f32,
+    rebuffer_resume_frames: usize,
     volume_bits: &AtomicU32,
     muted: &AtomicBool,
     speed_bits: &AtomicU32,
@@ -1789,15 +1829,27 @@ fn fill_output_f32(
         consumer.clear();
         incoming_tail.clear();
         *last_sample = (0.0, 0.0);
+        *rebuffering = false;
+        *rebuffer_fade = 0.0;
     }
     if cancel.load(Ordering::Relaxed) {
         data.fill(0.0);
         return;
     }
 
+    let eof_now = eof_reached.load(Ordering::Acquire);
+    if *rebuffering {
+        // Stay cleanly silent & show loading spinner until 1.2s of solid audio accumulates (NO glitchy stuttering!)
+        if eof_now || consumer.occupied_len() >= rebuffer_resume_frames {
+            *rebuffering = false;
+            is_loading.store(false, Ordering::Relaxed);
+        }
+    }
+
     let is_paused = paused.load(Ordering::Relaxed);
     let smooth_pause = fade_on_pause.load(Ordering::Relaxed);
     let fade_step = 1.0_f32 / ((out_rate as f32) * 0.18).max(1.0); // ~180ms silky fade-on-pause/resume
+    let rebuf_fade_in = 1.0_f32 / ((out_rate as f32) * 0.025).max(1.0); // ~25ms click-free fade-in after buffering
     let target_duck = f32::from_bits(duck_gain_bits.load(Ordering::Relaxed)).clamp(0.05, 1.0);
 
     // 100% lock-free & allocation-free ambience read (ZERO malloc/locks in real-time audio callback!)
@@ -1860,22 +1912,28 @@ fn fill_output_f32(
         // Smooth per-sample gain + auto-ducking ramping eliminates zipper noise and sudden jumps
         *current_gain += (target_gain - *current_gain) * 0.004;
         *current_duck += (target_duck - *current_duck) * 0.0004;
-        let g = *current_gain * *pause_fade * *current_duck;
 
-        let (mut l, mut r) = if *pause_fade > 0.0005 {
+        let (mut l, mut r) = if *pause_fade > 0.0005 && !*rebuffering {
             let (in_l, in_r) = match consumer.try_pop() {
                 Some(pair) => {
+                    *rebuffer_fade = (*rebuffer_fade + rebuf_fade_in).min(1.0);
                     frames_written += 1;
                     *last_sample = pair;
                     pair
                 }
                 None => {
-                    // Click-free smooth decay on rare buffer underrun instead of harsh digital snap to 0.0
-                    last_sample.0 *= 0.992;
-                    last_sample.1 *= 0.992;
+                    // Clean Rebuffer Gate: instead of glitching/chopping on underrun, smoothly stop & buffer 1.2s!
+                    if !eof_now {
+                        *rebuffering = true;
+                        *rebuffer_fade = 0.0;
+                        is_loading.store(true, Ordering::Relaxed);
+                    }
+                    last_sample.0 *= 0.96;
+                    last_sample.1 *= 0.96;
                     *last_sample
                 }
             };
+            let g = *current_gain * *pause_fade * *current_duck * *rebuffer_fade;
             if let Some((old_l, old_r)) = incoming_tail.pop_front() {
                 let p = 1.0 - (incoming_tail.len() as f32 / incoming_tail_total as f32);
                 let angle = p * std::f32::consts::FRAC_PI_2;
@@ -1888,6 +1946,12 @@ fn fill_output_f32(
             } else {
                 (in_l * g, in_r * g)
             }
+        } else if *rebuffering {
+            // Smooth ~12ms decay to pure silence while buffering (ZERO clicks or stutter!)
+            last_sample.0 *= 0.96;
+            last_sample.1 *= 0.96;
+            let g = *current_gain * *pause_fade * *current_duck;
+            (last_sample.0 * g, last_sample.1 * g)
         } else {
             (0.0, 0.0)
         };
@@ -1925,6 +1989,11 @@ fn fill_output_i16(
     paused: &AtomicBool,
     cancel: &AtomicBool,
     flush_ring: &AtomicBool,
+    eof_reached: &AtomicBool,
+    is_loading: &AtomicBool,
+    rebuffering: &mut bool,
+    rebuffer_fade: &mut f32,
+    rebuffer_resume_frames: usize,
     volume_bits: &AtomicU32,
     muted: &AtomicBool,
     speed_bits: &AtomicU32,
@@ -1942,11 +2011,19 @@ fn fill_output_i16(
     if flush_ring.swap(false, Ordering::Acquire) {
         consumer.clear();
         *last_sample = (0.0, 0.0);
+        *rebuffering = false;
+        *rebuffer_fade = 0.0;
     }
     if paused.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
         data.fill(0);
         return;
     }
+    let eof_now = eof_reached.load(Ordering::Acquire);
+    if *rebuffering && (eof_now || consumer.occupied_len() >= rebuffer_resume_frames) {
+        *rebuffering = false;
+        is_loading.store(false, Ordering::Relaxed);
+    }
+    let rebuf_fade_in = 1.0_f32 / ((out_rate as f32) * 0.025).max(1.0);
     let env = crossfade_envelope(
         position_ms.load(Ordering::Relaxed),
         duration_ms.load(Ordering::Relaxed),
@@ -1963,18 +2040,32 @@ fn fill_output_i16(
     for frame in data.chunks_exact_mut(out_channels) {
         *current_gain += (target_gain - *current_gain) * 0.004;
         *current_duck += (target_duck - *current_duck) * 0.0004;
-        let g = *current_gain * *current_duck;
-        let (lf, rf) = match consumer.try_pop() {
-            Some((ls, rs)) => {
-                *last_sample = (ls, rs);
-                frames_written += 1;
-                (ls * g, rs * g)
+        let (lf, rf) = if !*rebuffering {
+            match consumer.try_pop() {
+                Some((ls, rs)) => {
+                    *rebuffer_fade = (*rebuffer_fade + rebuf_fade_in).min(1.0);
+                    let g = *current_gain * *current_duck * *rebuffer_fade;
+                    *last_sample = (ls, rs);
+                    frames_written += 1;
+                    (ls * g, rs * g)
+                }
+                None => {
+                    if !eof_now {
+                        *rebuffering = true;
+                        *rebuffer_fade = 0.0;
+                        is_loading.store(true, Ordering::Relaxed);
+                    }
+                    last_sample.0 *= 0.96;
+                    last_sample.1 *= 0.96;
+                    let g = *current_gain * *current_duck;
+                    (last_sample.0 * g, last_sample.1 * g)
+                }
             }
-            None => {
-                last_sample.0 *= 0.992;
-                last_sample.1 *= 0.992;
-                (last_sample.0 * g, last_sample.1 * g)
-            }
+        } else {
+            last_sample.0 *= 0.96;
+            last_sample.1 *= 0.96;
+            let g = *current_gain * *current_duck;
+            (last_sample.0 * g, last_sample.1 * g)
         };
         let l = (lf.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
         let r = (rf.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
@@ -2005,6 +2096,11 @@ fn fill_output_u16(
     paused: &AtomicBool,
     cancel: &AtomicBool,
     flush_ring: &AtomicBool,
+    eof_reached: &AtomicBool,
+    is_loading: &AtomicBool,
+    rebuffering: &mut bool,
+    rebuffer_fade: &mut f32,
+    rebuffer_resume_frames: usize,
     volume_bits: &AtomicU32,
     muted: &AtomicBool,
     speed_bits: &AtomicU32,
@@ -2022,11 +2118,19 @@ fn fill_output_u16(
     if flush_ring.swap(false, Ordering::Acquire) {
         consumer.clear();
         *last_sample = (0.0, 0.0);
+        *rebuffering = false;
+        *rebuffer_fade = 0.0;
     }
     if paused.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
         data.fill(u16::MAX / 2);
         return;
     }
+    let eof_now = eof_reached.load(Ordering::Acquire);
+    if *rebuffering && (eof_now || consumer.occupied_len() >= rebuffer_resume_frames) {
+        *rebuffering = false;
+        is_loading.store(false, Ordering::Relaxed);
+    }
+    let rebuf_fade_in = 1.0_f32 / ((out_rate as f32) * 0.025).max(1.0);
     let env = crossfade_envelope(
         position_ms.load(Ordering::Relaxed),
         duration_ms.load(Ordering::Relaxed),
@@ -2043,18 +2147,32 @@ fn fill_output_u16(
     for frame in data.chunks_exact_mut(out_channels) {
         *current_gain += (target_gain - *current_gain) * 0.004;
         *current_duck += (target_duck - *current_duck) * 0.0004;
-        let g = *current_gain * *current_duck;
-        let (lf, rf) = match consumer.try_pop() {
-            Some((ls, rs)) => {
-                *last_sample = (ls, rs);
-                frames_written += 1;
-                (ls * g, rs * g)
+        let (lf, rf) = if !*rebuffering {
+            match consumer.try_pop() {
+                Some((ls, rs)) => {
+                    *rebuffer_fade = (*rebuffer_fade + rebuf_fade_in).min(1.0);
+                    let g = *current_gain * *current_duck * *rebuffer_fade;
+                    *last_sample = (ls, rs);
+                    frames_written += 1;
+                    (ls * g, rs * g)
+                }
+                None => {
+                    if !eof_now {
+                        *rebuffering = true;
+                        *rebuffer_fade = 0.0;
+                        is_loading.store(true, Ordering::Relaxed);
+                    }
+                    last_sample.0 *= 0.96;
+                    last_sample.1 *= 0.96;
+                    let g = *current_gain * *current_duck;
+                    (last_sample.0 * g, last_sample.1 * g)
+                }
             }
-            None => {
-                last_sample.0 *= 0.992;
-                last_sample.1 *= 0.992;
-                (last_sample.0 * g, last_sample.1 * g)
-            }
+        } else {
+            last_sample.0 *= 0.96;
+            last_sample.1 *= 0.96;
+            let g = *current_gain * *current_duck;
+            (last_sample.0 * g, last_sample.1 * g)
         };
         let l = ((lf.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
         let r = ((rf.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
@@ -2122,7 +2240,15 @@ fn select_best_config(
         }
     }
     if let Ok(def) = device.default_output_config() {
-        return Ok((def.config(), def.sample_format()));
+        let mut cfg = def.config();
+        // Give Windows WASAPI ~45ms hardware buffer headroom so 100% PC CPU spikes never cause audio crackling!
+        if let cpal::SupportedBufferSize::Range { min, max } = *def.buffer_size() {
+            let target = (cfg.sample_rate.0 / 22).clamp(min, max);
+            if target >= min && target <= max {
+                cfg.buffer_size = cpal::BufferSize::Fixed(target);
+            }
+        }
+        return Ok((cfg, def.sample_format()));
     }
     if let Ok(mut configs) = device.supported_output_configs() {
         if let Some(range) = configs.next() {
