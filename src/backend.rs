@@ -746,20 +746,47 @@ impl NativeBackend {
             let _ = backend.db.record_play(&track);
 
             let settings = backend.settings.read().unwrap().clone();
-            if settings.scrobble_enabled {
-                backend.scrobbler.submit_now_playing(&settings, &track).await;
+            // Fire scrobbler & SponsorBlock in the background so local/downloaded files NEVER wait on the internet!
+            if settings.scrobble_enabled && !settings.downloads.offline_mode {
+                let b_sc = Arc::clone(&backend);
+                let s_sc = settings.clone();
+                let t_sc = track.clone();
+                backend.rt.spawn(async move {
+                    b_sc.scrobbler.submit_now_playing(&s_sc, &t_sc).await;
+                });
             }
-            if settings.audio.sponsorblock_enabled && !track.video_id.starts_with("localfile_") {
-                let segs = backend.sponsorblock.get_segments(&track.video_id).await;
-                backend.emit(UiEvent::SponsorSegmentsLoaded {
-                    video_id: track.video_id.clone(),
-                    segments: segs,
+            if settings.audio.sponsorblock_enabled && !settings.downloads.offline_mode && !track.video_id.starts_with("localfile_") {
+                let b_sb = Arc::clone(&backend);
+                let vid_sb = track.video_id.clone();
+                backend.rt.spawn(async move {
+                    let segs = b_sb.sponsorblock.get_segments(&vid_sb).await;
+                    b_sb.emit(UiEvent::SponsorSegmentsLoaded {
+                        video_id: vid_sb,
+                        segments: segs,
+                    });
                 });
             }
 
             let ffmpeg_path = backend.binaries.resolve_ffmpeg();
 
-            if let Some(local) = track.local_path.as_ref().map(PathBuf::from).filter(|p| p.is_file()) {
+            // 1. ALWAYS prefer downloaded / local file on disk (even when connected to the internet & even when played from YouTube playlists/Home/Search!)
+            let local_file = track
+                .local_path
+                .as_ref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .or_else(|| {
+                    backend
+                        .db
+                        .get_track(&track.video_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|t| t.local_path)
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_file())
+                });
+
+            if let Some(local) = local_file {
                 if backend.play_generation.load(Ordering::SeqCst) != gen { return; }
                 let ext = local.extension().and_then(|e| e.to_str()).map(|s| s.to_string());
                 let req = PlayRequest {
@@ -782,6 +809,7 @@ impl NativeBackend {
                 return;
             }
 
+            // 2. Next, prefer cached audio on disk (0 network usage, instant start!)
             if let Some(cached) = backend.cache.cached_file_for(&track.video_id) {
                 if backend.play_generation.load(Ordering::SeqCst) != gen { return; }
                 let ext = cached.extension().and_then(|e| e.to_str()).map(|s| s.to_string());
@@ -802,6 +830,12 @@ impl NativeBackend {
                     backend.audio.set_error(e.to_string());
                     backend.emit(UiEvent::Toast(format!("Playback error: {e}")));
                 }
+                return;
+            }
+
+            if settings.downloads.offline_mode {
+                backend.audio.set_error("Offline Mode is enabled and this song is not downloaded.".to_string());
+                backend.emit(UiEvent::Toast(format!("Offline Mode: \"{}\" isn't downloaded yet", track.title)));
                 return;
             }
 
@@ -885,7 +919,15 @@ impl NativeBackend {
         self.rt.spawn(async move {
             let quality = b.settings.read().unwrap().audio.streaming_quality.clone();
             for (idx, vid) in valid.into_iter().enumerate() {
-                if b.cache.cached_file_for(&vid).is_some() {
+                let is_downloaded = b
+                    .db
+                    .get_track(&vid)
+                    .ok()
+                    .flatten()
+                    .and_then(|t| t.local_path)
+                    .map(|p| PathBuf::from(p).is_file())
+                    .unwrap_or(false);
+                if is_downloaded || b.cache.cached_file_for(&vid).is_some() {
                     continue;
                 }
                 let (_tx, mut rx) = tokio::sync::watch::channel(false);
@@ -924,6 +966,14 @@ impl NativeBackend {
                 .as_ref()
                 .map(PathBuf::from)
                 .filter(|p| p.is_file())
+                .or_else(|| {
+                    b.db.get_track(&track.video_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|t| t.local_path)
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_file())
+                })
                 .or_else(|| b.cache.cached_file_for(&track.video_id));
             if file_path.is_none() {
                 for _ in 0..8 {
