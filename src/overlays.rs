@@ -1133,6 +1133,7 @@ pub fn show_dynamic_island_viewport(
     repeat_mode: &str,
     loader_style: &str,
     opacity: f32,
+    quits_app_on_close: bool,
     expanded: &mut bool,
     pal: Palette,
 ) -> FloatingWindowOutput {
@@ -1284,7 +1285,9 @@ pub fn show_dynamic_island_viewport(
                                     );
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if icon_button(ui, Icon::Close, 26.0, false, pal.accent, Color32::from_rgb(200, 200, 210), hov_bg, "Close Island").clicked() {
+                                    let close_tip = if quits_app_on_close { "Quit LiquidYTM" } else { "Close Island" };
+                                    let close_hov = if quits_app_on_close { Color32::from_rgba_unmultiplied(225, 29, 72, 190) } else { hov_bg };
+                                    if icon_button(ui, Icon::Close, 26.0, false, Color32::from_rgb(244, 63, 94), Color32::from_rgb(200, 200, 210), close_hov, close_tip).clicked() {
                                         out.close_self = true;
                                     }
                                     if icon_button(ui, Icon::Maximize, 26.0, false, pal.accent, Color32::from_rgb(200, 200, 210), hov_bg, "Open Full Player").clicked() {

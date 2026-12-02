@@ -88,7 +88,91 @@ pub struct ViewCtx<'a> {
     pub auto_scroll: bool,
     pub eco_mode: bool,
     pub vinyl_sleeve: bool,
+    pub active_downloads: &'a [DownloadItem],
     pub actions: Vec<ViewAction>,
+}
+
+fn render_inline_download_strip(ui: &mut Ui, vctx: &mut ViewCtx<'_>, video_id: &str) {
+    let Some(dl) = vctx
+        .active_downloads
+        .iter()
+        .find(|d| d.video_id == video_id && (d.status == "downloading" || d.status == "queued"))
+    else {
+        return;
+    };
+    let is_active = dl.status == "downloading";
+    let pct = dl.progress.clamp(0.0, 100.0);
+    let dl_id = dl.id.clone();
+    let mut info = if is_active {
+        if pct > 0.1 {
+            format!("Downloading {:.0}%", pct)
+        } else {
+            "Downloading • Connecting…".to_string()
+        }
+    } else {
+        "Queued for download…".to_string()
+    };
+    if is_active && !dl.speed.is_empty() {
+        info.push_str(&format!(" • {}", dl.speed));
+    }
+    if is_active && !dl.eta.is_empty() {
+        info.push_str(&format!(" • ETA {}", dl.eta));
+    }
+
+    egui::Frame::NONE
+        .fill(with_alpha(vctx.pal.accent, if is_active { 22 } else { 10 }))
+        .stroke(Stroke::new(1.0_f32, with_alpha(vctx.pal.accent, if is_active { 95 } else { 45 })))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(12, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if is_active {
+                    paint_app_loader(ui, 12.0, vctx.loader_style, vctx.pal.accent);
+                }
+                ui.label(
+                    RichText::new(info)
+                        .size(11.0)
+                        .strong()
+                        .color(if is_active { vctx.pal.accent } else { vctx.pal.text_muted }),
+                );
+                let bar_w = (ui.available_width() - 82.0).clamp(60.0, 260.0);
+                let (bar_r, _) = ui.allocate_exact_size(Vec2::new(bar_w, 5.0), Sense::hover());
+                ui.painter().rect_filled(bar_r, CornerRadius::same(3), vctx.pal.border_strong);
+                if is_active && pct > 0.1 {
+                    let fw = bar_r.width() * (pct / 100.0);
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(bar_r.min, Vec2::new(fw.max(4.0), 5.0)),
+                        CornerRadius::same(3),
+                        vctx.pal.accent,
+                    );
+                } else if is_active {
+                    let phase = (ui.input(|i| i.time) as f32 * 0.75).fract();
+                    let seg_w = bar_r.width() * 0.34;
+                    let sx = bar_r.left() + (bar_r.width() + seg_w) * phase - seg_w;
+                    let fill_r = Rect::from_min_max(
+                        Pos2::new(sx.max(bar_r.left()), bar_r.top()),
+                        Pos2::new((sx + seg_w).min(bar_r.right()), bar_r.bottom()),
+                    );
+                    if fill_r.width() > 1.0 {
+                        ui.painter().rect_filled(fill_r, CornerRadius::same(3), vctx.pal.accent);
+                    }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                } else {
+                    let qw = bar_r.width() * 0.10;
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(bar_r.min, Vec2::new(qw, 5.0)),
+                        CornerRadius::same(3),
+                        with_alpha(vctx.pal.text_muted, 110),
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if pill_button(ui, Some(Icon::Close), "Cancel", false, vctx.pal).clicked() {
+                        vctx.actions.push(ViewAction::CancelDownload(dl_id));
+                    }
+                });
+            });
+        });
+    ui.add_space(3.0);
 }
 
 impl<'a> ViewCtx<'a> {
@@ -650,6 +734,7 @@ fn render_track_list(ui: &mut Ui, vctx: &mut ViewCtx<'_>, tracks: &[Track], salt
         let is_cur = vctx.current_track_id == Some(tr.video_id.as_str());
         let act = track_row(ui, Id::new((salt, i, &tr.video_id)), tr, tex, is_cur, vctx.is_playing, false, false, false, false, false, vctx.pal);
         dispatch_row_action(vctx, act, tr.clone(), Some(tracks.to_vec()));
+        render_inline_download_strip(ui, vctx, &tr.video_id);
     }
 }
 
@@ -922,6 +1007,7 @@ pub fn show_playlist_view(
             }
             other => dispatch_row_action(vctx, other, tr.clone(), Some(pl.tracks.clone())),
         }
+        render_inline_download_strip(ui, vctx, &tr.video_id);
     }
 
     if dnd_enabled {
@@ -1567,17 +1653,36 @@ pub fn show_downloads_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, downloads: &[Dow
                         ui.vertical(|ui| {
                             ui.set_width((ui.available_width() - 110.0).max(160.0));
                             ui.label(RichText::new(&dl.title).size(13.5).strong());
+                            let pct = dl.progress.clamp(0.0, 100.0);
                             let status_txt = if is_active {
-                                format!("{} • Downloading… ({})", dl.artist, dl.format.to_uppercase())
+                                let mut s = if pct > 0.1 {
+                                    format!("{} • Downloading {:.0}% ({})", dl.artist, pct, dl.format.to_uppercase())
+                                } else {
+                                    format!("{} • Connecting… ({})", dl.artist, dl.format.to_uppercase())
+                                };
+                                if !dl.speed.is_empty() {
+                                    s.push_str(&format!(" • {}", dl.speed));
+                                }
+                                if !dl.eta.is_empty() {
+                                    s.push_str(&format!(" • ETA {}", dl.eta));
+                                }
+                                s
                             } else {
                                 format!("{} • Queued (waiting for slot)", dl.artist)
                             };
                             ui.label(RichText::new(status_txt).size(11.5).color(if is_active { vctx.pal.accent } else { vctx.pal.text_muted }));
-                            ui.add_space(5.0);
-                            // Animated live progress bar so you can immediately see active download activity
-                            let (bar_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(360.0), 5.0), Sense::hover());
-                            ui.painter().rect_filled(bar_r, CornerRadius::same(3), vctx.pal.border_strong);
-                            if is_active {
+                            ui.add_space(6.0);
+                            // Real 0%-100% per-song download progress bar!
+                            let (bar_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(420.0), 7.0), Sense::hover());
+                            ui.painter().rect_filled(bar_r, CornerRadius::same(4), vctx.pal.border_strong);
+                            if is_active && pct > 0.1 {
+                                let fw = bar_r.width() * (pct / 100.0);
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(bar_r.min, Vec2::new(fw.max(6.0), 7.0)),
+                                    CornerRadius::same(4),
+                                    vctx.pal.accent,
+                                );
+                            } else if is_active {
                                 let phase = (t * 0.75).fract();
                                 let seg_w = bar_r.width() * 0.34;
                                 let sx = bar_r.left() + (bar_r.width() + seg_w) * phase - seg_w;
@@ -1586,12 +1691,12 @@ pub fn show_downloads_view(ui: &mut Ui, vctx: &mut ViewCtx<'_>, downloads: &[Dow
                                     Pos2::new((sx + seg_w).min(bar_r.right()), bar_r.bottom()),
                                 );
                                 if fill_r.width() > 1.0 {
-                                    ui.painter().rect_filled(fill_r, CornerRadius::same(3), vctx.pal.accent);
+                                    ui.painter().rect_filled(fill_r, CornerRadius::same(4), vctx.pal.accent);
                                 }
                                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
                             } else {
-                                let qw = bar_r.width() * 0.12;
-                                ui.painter().rect_filled(Rect::from_min_size(bar_r.min, Vec2::new(qw, 5.0)), CornerRadius::same(3), with_alpha(vctx.pal.text_muted, 110));
+                                let qw = bar_r.width() * 0.10;
+                                ui.painter().rect_filled(Rect::from_min_size(bar_r.min, Vec2::new(qw, 7.0)), CornerRadius::same(4), with_alpha(vctx.pal.text_muted, 110));
                             }
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

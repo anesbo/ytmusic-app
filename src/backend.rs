@@ -42,6 +42,7 @@ pub enum UiEvent {
     ArtistLoaded(Result<ArtistDetail, String>),
     LibrariesLoaded { local: Vec<LocalPlaylistSummary>, remote: Vec<ShelfItem> },
     DownloadsLoaded(Vec<DownloadItem>),
+    DownloadProgress { id: String, progress: f32, speed: String, eta: String },
     LocalTracksLoaded(Vec<Track>),
     StatsLoaded(Result<ListeningStats, String>),
     LyricsLoaded { video_id: String, result: Result<LyricsData, String> },
@@ -1372,7 +1373,9 @@ impl NativeBackend {
             }
 
             item.status = "downloading".to_string();
-            item.progress = 25.0;
+            item.progress = 0.0;
+            item.speed.clear();
+            item.eta.clear();
             let _ = b.db.upsert_download(&item);
             b.emit(UiEvent::DownloadsLoaded(b.db.list_downloads().unwrap_or_default()));
 
@@ -1382,9 +1385,28 @@ impl NativeBackend {
                 PathBuf::from(&settings.downloads.directory)
             };
             let _ = std::fs::create_dir_all(&dir);
+            let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
+            let b_prog = Arc::clone(&b);
+            let id_prog = id.clone();
             match b
                 .ytdlp
-                .download_to_cache_cancellable(&track.video_id, &settings.audio.streaming_quality, &dir, &mut cancel_rx)
+                .download_to_cache_cancellable(
+                    &track.video_id,
+                    &settings.audio.streaming_quality,
+                    &dir,
+                    &mut cancel_rx,
+                    |pct, speed, eta| {
+                        if last_emit.elapsed() >= Duration::from_millis(180) || pct >= 99.0 {
+                            last_emit = std::time::Instant::now();
+                            b_prog.emit(UiEvent::DownloadProgress {
+                                id: id_prog.clone(),
+                                progress: pct,
+                                speed,
+                                eta,
+                            });
+                        }
+                    },
+                )
                 .await
             {
                 Ok(path) => {

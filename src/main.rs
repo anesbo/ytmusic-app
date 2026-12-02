@@ -149,6 +149,7 @@ struct LiquidYtmApp {
     galaxy_enabled: bool,
     is_fullscreen: bool,
     is_maximized: bool,
+    force_quit: bool,
 
     taste_idx: isize,
     taste_busy: bool,
@@ -305,6 +306,7 @@ impl LiquidYtmApp {
             galaxy_enabled: false,
             is_fullscreen: false,
             is_maximized: false,
+            force_quit: false,
             taste_idx: -1,
             taste_busy: false,
             vibe_open: false,
@@ -328,6 +330,30 @@ impl LiquidYtmApp {
 
     fn route(&self) -> &Route {
         &self.history[self.hist_idx]
+    }
+
+    fn quit_app(&mut self, ctx: &egui::Context) {
+        self.force_quit = true;
+        self.island_open = false;
+        self.mini_player_open = false;
+        self.lyrics_overlay_open = false;
+        self.main_hidden_for_island = false;
+        if self.settings.restore_session && !self.queue.is_empty() {
+            self.backend.save_session(&SavedSessionState {
+                queue: self.queue.iter().take(120).cloned().collect(),
+                queue_index: self.queue_idx as i32,
+                position_ms: self.snap.position_ms,
+                shuffle: self.shuffle,
+                repeat_mode: self.repeat_mode.clone(),
+            });
+        }
+        self.backend.cancel_all_downloads();
+        self.backend.main_hwnd.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.backend.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.backend.audio.stop();
+        cleanup_single_instance();
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+        ctx.request_repaint();
     }
 
     fn toast(&mut self, msg: impl Into<String>, now: f64) {
@@ -555,6 +581,14 @@ impl LiquidYtmApp {
                     }
                 }
                 UiEvent::DownloadsLoaded(v) => self.downloads = v,
+                UiEvent::DownloadProgress { id, progress, speed, eta } => {
+                    if let Some(item) = self.downloads.iter_mut().find(|d| d.id == id) {
+                        item.status = "downloading".to_string();
+                        item.progress = progress;
+                        item.speed = speed;
+                        item.eta = eta;
+                    }
+                }
                 UiEvent::LocalTracksLoaded(v) => self.local_tracks = v,
                 UiEvent::StatsLoaded(res) => {
                     self.stats_loading = false;
@@ -915,17 +949,21 @@ impl eframe::App for LiquidYtmApp {
             }
         }
 
-        // Close button -> minimize cleanly to Taskbar + open Dynamic Island (NEVER stuck hidden!)
+        // If quit was requested (e.g. closing Dynamic Island or Ctrl+Q), exit cleanly without getting stuck minimized!
+        if self.force_quit {
+            std::process::exit(0);
+        }
+
+        // Close button -> minimize cleanly to Taskbar + open Dynamic Island; closing Dynamic Island quits the app!
         if ctx.input(|i| i.viewport().close_requested()) {
-            if self.settings.mini_player_on_close {
+            if self.settings.mini_player_on_close && !self.force_quit {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.island_open = true;
                 self.main_hidden_for_island = true;
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             } else {
-                cleanup_single_instance();
-                self.backend.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
-                self.backend.audio.stop();
+                self.quit_app(ctx);
+                return;
             }
         }
         // If user clicks the Taskbar icon directly while tucked in Dynamic Island, restore smoothly!
@@ -964,8 +1002,12 @@ impl eframe::App for LiquidYtmApp {
             });
         }
 
-        // Keyboard Shortcuts (Ctrl+K Command Palette, F11 True Fullscreen, Space, Left/Right, M, Esc)
+        // Keyboard Shortcuts (Ctrl+Q Quit, Ctrl+K Command Palette, F11 True Fullscreen, Space, Left/Right, M, Esc)
         let typing = ctx.wants_keyboard_input();
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Q)) {
+            self.quit_app(ctx);
+            return;
+        }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
             self.cmd_palette_open = !self.cmd_palette_open;
             self.cmd_query.clear();
@@ -1036,6 +1078,7 @@ impl eframe::App for LiquidYtmApp {
                 &self.repeat_mode,
                 &self.settings.glass.loader_style,
                 self.settings.glass.mini_window_opacity,
+                self.main_hidden_for_island,
                 &mut self.island_expanded,
                 pal,
             );
@@ -1068,13 +1111,12 @@ impl eframe::App for LiquidYtmApp {
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
             if io.close_self {
-                self.island_open = false;
                 if self.main_hidden_for_island {
-                    self.main_hidden_for_island = false;
-                    wake_native_hwnd(self.backend.main_hwnd.load(std::sync::atomic::Ordering::Relaxed));
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    // User closed Main -> Dynamic Island -> closed Dynamic Island: QUIT APP CLEANLY!
+                    self.quit_app(ctx);
+                    return;
+                } else {
+                    self.island_open = false;
                 }
             }
         }
@@ -1483,6 +1525,73 @@ impl eframe::App for LiquidYtmApp {
                                 "Downloads".to_string()
                             };
                             if !hidden_sb.iter().any(|x| x == "downloads") && nav_item(ui, Icon::Download, &dl_sb_lbl, matches!(cur, Route::Downloads)) { self.navigate(Route::Downloads); }
+                            if !rail && active_dl_count > 0 {
+                                if let Some(active_dl) = self
+                                    .downloads
+                                    .iter()
+                                    .find(|d| d.status == "downloading")
+                                    .or_else(|| self.downloads.iter().find(|d| d.status == "queued"))
+                                    .cloned()
+                                {
+                                    ui.add_space(4.0);
+                                    let is_act = active_dl.status == "downloading";
+                                    let pct = active_dl.progress.clamp(0.0, 100.0);
+                                    let card_resp = egui::Frame::NONE
+                                        .fill(with_alpha(pal.accent, 22))
+                                        .stroke(Stroke::new(1.0_f32, with_alpha(pal.accent, 95)))
+                                        .corner_radius(CornerRadius::same(9))
+                                        .inner_margin(egui::Margin::symmetric(8, 6))
+                                        .show(ui, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(truncate_chars(&active_dl.title, 18))
+                                                            .size(11.0)
+                                                            .strong()
+                                                            .color(pal.text),
+                                                    );
+                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                        if icon_button(ui, Icon::Close, 18.0, false, pal.accent, pal.text_muted, hov_bg, "Cancel download").clicked() {
+                                                            self.backend.cancel_download(active_dl.id.clone());
+                                                        }
+                                                    });
+                                                });
+                                                let meta = if is_act && pct > 0.1 {
+                                                    format!("{:.0}%{}", pct, if active_dl.speed.is_empty() { String::new() } else { format!(" • {}", active_dl.speed) })
+                                                } else if is_act {
+                                                    "Connecting…".to_string()
+                                                } else {
+                                                    "Queued…".to_string()
+                                                };
+                                                ui.label(RichText::new(meta).size(10.0).color(pal.accent));
+                                                ui.add_space(3.0);
+                                                let (br, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+                                                ui.painter().rect_filled(br, CornerRadius::same(2), pal.border_strong);
+                                                if is_act && pct > 0.1 {
+                                                    ui.painter().rect_filled(
+                                                        Rect::from_min_size(br.min, Vec2::new((br.width() * pct / 100.0).max(4.0), 4.0)),
+                                                        CornerRadius::same(2),
+                                                        pal.accent,
+                                                    );
+                                                } else if is_act {
+                                                    let ph = (ui.input(|i| i.time) as f32 * 0.75).fract();
+                                                    let sw = br.width() * 0.35;
+                                                    let sx = br.left() + (br.width() + sw) * ph - sw;
+                                                    ui.painter().rect_filled(
+                                                        Rect::from_min_max(Pos2::new(sx.max(br.left()), br.top()), Pos2::new((sx + sw).min(br.right()), br.bottom())),
+                                                        CornerRadius::same(2),
+                                                        pal.accent,
+                                                    );
+                                                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                                                }
+                                            });
+                                        });
+                                    if card_resp.response.interact(Sense::click()).clicked() {
+                                        self.navigate(Route::Downloads);
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                            }
                             if nav_item(ui, Icon::Settings, "Settings", matches!(cur, Route::Settings { .. })) { self.navigate(Route::Settings { tab: 0 }); }
 
                             ui.add_space(6.0);
@@ -1721,6 +1830,7 @@ impl eframe::App for LiquidYtmApp {
                                 auto_scroll,
                                 eco_mode,
                                 vinyl_sleeve,
+                                active_downloads: &self.downloads,
                                 actions: Vec::new(),
                             };
 
@@ -1820,6 +1930,7 @@ impl eframe::App for LiquidYtmApp {
                         ("Toggle Music Galaxy", "galaxy"),
                         ("Toggle 10-Band Equalizer", "eq"),
                         ("Toggle Zen Mode", "zen"),
+                        ("Quit LiquidYTM (Ctrl+Q)", "quit"),
                     ];
                     for (lbl, key) in cmds {
                         if !q.is_empty() && !lbl.to_lowercase().contains(&q) { continue; }
@@ -1840,6 +1951,7 @@ impl eframe::App for LiquidYtmApp {
                                 "galaxy" => { self.galaxy_enabled = !self.galaxy_enabled; if self.galaxy_enabled { self.navigate(Route::Galaxy); } }
                                 "eq" => { self.settings.audio.eq.enabled = !self.settings.audio.eq.enabled; self.backend.save_settings(self.settings.clone()); }
                                 "zen" => { self.settings.glass.zen_mode = !self.settings.glass.zen_mode; self.backend.save_settings(self.settings.clone()); }
+                                "quit" => { self.quit_app(ctx); return; }
                                 _ => {}
                             }
                         }
@@ -1997,6 +2109,7 @@ impl eframe::App for LiquidYtmApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.backend.cancel_all_downloads();
         self.backend.main_hwnd.store(0, std::sync::atomic::Ordering::Relaxed);
         self.backend.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
         self.backend.audio.stop();

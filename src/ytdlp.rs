@@ -455,17 +455,21 @@ impl YtDlpResolver {
         cache_dir: &Path,
     ) -> Result<PathBuf> {
         let (_tx, mut rx) = watch::channel(false);
-        self.download_to_cache_cancellable(video_id, quality, cache_dir, &mut rx)
+        self.download_to_cache_cancellable(video_id, quality, cache_dir, &mut rx, |_, _, _| {})
             .await
     }
 
-    pub async fn download_to_cache_cancellable(
+    pub async fn download_to_cache_cancellable<F>(
         &self,
         video_id: &str,
         quality: &str,
         cache_dir: &Path,
         cancel_rx: &mut watch::Receiver<bool>,
-    ) -> Result<PathBuf> {
+        mut on_progress: F,
+    ) -> Result<PathBuf>
+    where
+        F: FnMut(f32, String, String),
+    {
         if *cancel_rx.borrow() {
             return Err(anyhow!("Cancelled"));
         }
@@ -483,6 +487,10 @@ impl YtDlpResolver {
             "--no-playlist",
             "--no-warnings",
             "--no-check-certificates",
+            "--newline",
+            "--progress",
+            "--progress-template",
+            "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
             "--print",
             "after_move:CACHED|%(filepath)s",
             "-f",
@@ -505,41 +513,104 @@ impl YtDlpResolver {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let child = cmd.spawn().context("Failed to spawn yt-dlp download")?;
-        let output = match run_child_cancellable(child, cancel_rx).await {
-            Ok(out) => out,
-            Err(e) => {
-                // Clean up any partial files left behind when a user cancels mid-download
-                if let Ok(entries) = std::fs::read_dir(cache_dir) {
-                    let prefix = format!("{video_id}.");
-                    for entry in entries.flatten() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if name.starts_with(&prefix) && (name.ends_with(".part") || name.ends_with(".ytdl") || name.ends_with(".temp")) {
-                            let _ = std::fs::remove_file(entry.path());
+        let mut child = cmd.spawn().context("Failed to spawn yt-dlp download")?;
+        let pid = child.id();
+        let stdout = child.stdout.take().context("Missing yt-dlp stdout")?;
+        let mut stderr = child.stderr.take();
+        let err_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(mut s) = stderr.take() {
+                let _ = tokio::io::AsyncReadExt::read_to_end(&mut s, &mut buf).await;
+            }
+            buf
+        });
+
+        let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout));
+        let mut cached_path: Option<PathBuf> = None;
+        let mut cancelled = false;
+
+        loop {
+            tokio::select! {
+                line_res = lines.next_line() => {
+                    match line_res {
+                        Ok(Some(line)) => {
+                            let trimmed = line.trim();
+                            if let Some(rest) = trimmed.strip_prefix("PROG|") {
+                                let mut parts = rest.split('|');
+                                let pct_str = parts.next().unwrap_or("").trim().trim_end_matches('%').trim();
+                                let spd_str = parts.next().unwrap_or("").trim();
+                                let eta_str = parts.next().unwrap_or("").trim();
+                                if let Ok(pct) = pct_str.parse::<f32>() {
+                                    let speed = if spd_str.is_empty() || spd_str.eq_ignore_ascii_case("na") || spd_str == "Unknown" {
+                                        String::new()
+                                    } else {
+                                        spd_str.to_string()
+                                    };
+                                    let eta = if eta_str.is_empty() || eta_str.eq_ignore_ascii_case("na") || eta_str == "Unknown" {
+                                        String::new()
+                                    } else {
+                                        eta_str.to_string()
+                                    };
+                                    on_progress(pct.clamp(0.0, 99.5), speed, eta);
+                                }
+                            } else if let Some(path) = trimmed.strip_prefix("CACHED|") {
+                                let p = PathBuf::from(path.trim());
+                                if p.is_file() {
+                                    cached_path = Some(p);
+                                }
+                            }
                         }
+                        _ => break,
                     }
                 }
-                return Err(e);
+                _ = wait_for_cancel(cancel_rx) => {
+                    cancelled = true;
+                    break;
+                }
             }
-        };
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
+        }
+
+        if cancelled {
+            if let Some(pid) = pid {
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::binaries::kill_process_tree(pid);
+                })
+                .await;
+            }
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+            err_task.abort();
+            cleanup_partial_downloads(cache_dir, video_id);
+            return Err(anyhow!("Cancelled"));
+        }
+
+        let status = child.wait().await.context("yt-dlp download failed")?;
+        let stderr_bytes = err_task.await.unwrap_or_default();
+        if !status.success() {
+            cleanup_partial_downloads(cache_dir, video_id);
+            let err = String::from_utf8_lossy(&stderr_bytes);
             return Err(anyhow!(
                 "yt-dlp download failed: {}",
                 err.lines().last().unwrap_or(err.trim())
             ));
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        for line in stdout.lines() {
-            if let Some(path) = line.strip_prefix("CACHED|") {
-                let p = PathBuf::from(path.trim());
-                if p.is_file() {
-                    return Ok(p);
-                }
-            }
+        if let Some(p) = cached_path {
+            return Ok(p);
         }
         Err(anyhow!("yt-dlp download finished but output file was not found"))
+    }
+}
+
+fn cleanup_partial_downloads(cache_dir: &Path, video_id: &str) {
+    if let Ok(entries) = std::fs::read_dir(cache_dir) {
+        let prefix = format!("{video_id}.");
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(&prefix) && (name.ends_with(".part") || name.ends_with(".ytdl") || name.ends_with(".temp")) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 }
 
